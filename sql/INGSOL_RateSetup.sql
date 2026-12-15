@@ -11,8 +11,8 @@
                                     then updates RateCollection.RateCodeID to point at it
      Step 3   TableRate           – per-unit rates: copies the template's TableRate row(s)
                                     and sets TableCharge to the rate card value
-     Step 4   DevanLookup         – copies FTA's lookup rows for the devan codes INGSOL has,
-                                    changing the OwnerID to INGSOL's
+     Step 4   DevanLookup         – removes INGSOL's *30SKU rows (no SKU limit on this card)
+                                    and adds the jib unload row
 
    TableRate and DevanLookup are copied column by column (read from sys.columns), so the
    script does not need to know every column in those two tables.
@@ -32,13 +32,16 @@ DECLARE @Now            datetime = GETDATE();
 DECLARE @CompanyID      int      = 19;
 DECLARE @FTADefnID      int      = 2;
 
-/* >>> FILL THESE IN before running (needed for Step 4, DevanLookup) <<<
-   SELECT ID, * FROM dbo.Owner WHERE ...   -- FTA's owner and Ingredient Solutions' owner   */
-DECLARE @FTAOwnerID     int      = NULL;
-DECLARE @INGSOLOwnerID  int      = NULL;
+DECLARE @FTAOwnerID     int      = 6;     -- Owner 06400 FTA FOOD SOLUTIONS PTY LTD
+DECLARE @INGSOLOwnerID  int      = 19;    -- Owner 07690 INGREDIENT SOLUTIONS AUSTRALIA PTY LTD
+
+/* >>> FILL IN for the jib unload (Step 4c) <<<
+   The ID of the new "Jib" devan type, created in the table that holds the devan types
+   (1 = Pallet, 2 = Loose, 3 = Oil drums). Left NULL, Step 4c is skipped.            */
+DECLARE @JibDevanTypeID int      = NULL;
 
 /* TableRate template to fall back on when an FTA RateCode has no TableRate row of its own
-   (e.g. FTA's storage codes are not linked). 65 = FTA LOADIN_PAL.                          */
+   (only FTA's storage code 50 has none). 65 = FTA LOADIN_PAL.                              */
 DECLARE @FallbackTableRateCodeID int = 65;
 
 /* =====================================================================================
@@ -74,7 +77,7 @@ OR COLUMNPROPERTY(OBJECT_ID('dbo.RateCode'),       'ID', 'IsIdentity') <> 1
    TemplateRateCodeID = FTA RateCode.ID to copy (usually the one the FTA row points at)
    FunctionID         = NULL keeps the template's RateFunctionID
    Basic              = flat charge (per order / per container). Rounded to 2dp.
-   TableCharge        = per-unit charge, written to TableRate. Rate-card precision is kept.
+   TableCharge        = per-unit charge, written to TableRate. Rounded to 4dp (the column's scale).
    ===================================================================================== */
 DECLARE @Map TABLE (
     Seq                 int IDENTITY(1,1) PRIMARY KEY,
@@ -125,7 +128,9 @@ VALUES
  ( 69, 61, 'LOADOUT_PAL',          'Truckload Pallet',                       NULL, NULL     , 3.56648 , 'A101 Truckload pallet'),
  ( 70, 62, 'LOADOUT_CTN',          'Truckload Carton',                       NULL, NULL     , 0.96682 , 'A103 Truckload carton'),
  ( 71, 63, 'CONNOTE_MAN',          '3rd Party Connote',                      NULL, NULL     , 9.07734 , 'A109 3rd party con note preparation'),
- ( 72, 64, 'PAL_DELAY',            'Delay Pallet',                           NULL, NULL     , 1.21389 , 'A110 Delay pallet charge (per WEEK on card)'),
+ -- PAL_DELAY is billed per pallet per DAY (OrderDataHolder qty = PalletHireDelayDays). The card is per WEEK,
+ -- so 1.21389 / 7 = 0.17341. FTA did the same: its TableRate is 0.1350 (= 0.945 / 7).
+ ( 72, 64, 'PAL_DELAY',            'Delay Pallet',                           NULL, NULL     , 0.17341 , 'A110 Delay pallet charge ($1.21389/wk = /7 per day)'),
 -- ---------------- VALUE ADDED -------------------------------------------------------------------------------
  ( 83, 76, 'STRAPOUT_PAL',         'Strap out Pallet',                       NULL, NULL     , 6.70327 , 'A124 Pallet strapping'),
  ( 84, 68, 'CAPOUT_PAL',           'Pallet cap Outbound',                    NULL, NULL     , 1.12795 , 'A125 Pallet capping'),
@@ -199,9 +204,13 @@ JOIN @Map m ON m.NewRCID = rc.ID;
 
 /* =====================================================================================
    STEP 3 – TableRate (per-unit charges)
-   Copies the template RateCode's TableRate row(s), keeping TableBreak etc., and sets
-   RateID -> new RateCode and TableCharge -> rate card value.
+   Copies the template RateCode's TableRate row (TableBreak 9999, tier 1), and sets
+   RateID -> new RateCode, TableCharge -> rate card value, any New... column -> 0
+   (so FTA's pending values aren't carried over).
    ===================================================================================== */
+IF COL_LENGTH('dbo.TableRate', 'RateID') IS NULL OR COL_LENGTH('dbo.TableRate', 'TableCharge') IS NULL
+    THROW 50008, 'TableRate has no RateID / TableCharge column. Check the column names in Step 3.', 1;
+
 DECLARE @TRCols nvarchar(max), @TRSel nvarchar(max), @TRFilter nvarchar(200) = N'';
 
 SELECT @TRCols = STUFF((
@@ -220,7 +229,7 @@ SELECT @TRSel = STUFF((
                         WHEN 'CreatedMethod'       THEN N'''manual'''
                         WHEN 'LastAmendedMethod'   THEN N'''manual'''
                         WHEN 'DateOfChange'        THEN N'NULL'
-                        ELSE QUOTENAME(c.name) END
+                        ELSE CASE WHEN c.name LIKE 'New%' THEN N'0' ELSE QUOTENAME(c.name) END END
         FROM sys.columns c
         WHERE c.object_id = OBJECT_ID('dbo.TableRate') AND c.is_identity = 0 AND c.is_computed = 0
         ORDER BY c.column_id
@@ -260,6 +269,8 @@ BEGIN
         THROW 50006, @Msg, 1;
     END;
 
+    SET @TableCharge = ROUND(@TableCharge, 4);
+
     EXEC sp_executesql @TRSql,
          N'@NewRateCodeID int, @TableCharge decimal(18,5), @Now datetime, @SrcRateCodeID int',
          @NewRateCodeID, @TableCharge, @Now, @SrcRateCodeID;
@@ -267,59 +278,91 @@ END;
 
 /* =====================================================================================
    STEP 4 – DevanLookup
-   Copies FTA's lookup rows for the devan codes INGSOL also has (DEVAN20L999SKU,
-   DEVAN40L999SKU, and the pallet ones if FTA has them in there), with INGSOL's OwnerID.
-   MaximumSKUCount etc. come across as-is (999 = no limit). The jib code is NOT added
-   automatically: see the note below.
+   DevanLookup columns, in table order: ID, CompanyID, OwnerID, <flag>, ContainerSizeID,
+   <devan type: 1 = Pallet, 2 = Loose, 3 = Oil drums>, MaximumSKUCount,
+   RateCollectionRateChargeCode, audit columns, DeletedFlag.
+
+   INGSOL (OwnerID 19) already has 8 rows, added 15/12 as a copy of Biopak's set, which
+   splits each container by SKU count (<= 30 and 999999). The rate card has no SKU limit,
+   and INGSOL has no *30SKU rate codes: a container with 30 SKUs or fewer would pick
+   DEVAN20L30SKU, find no INGSOL rate and charge nothing. So:
+     4a  soft-delete INGSOL rows whose charge code is not in the INGSOL rate collection
+     4b  if INGSOL has no rows left at all, copy FTA's rows (owner 6) for INGSOL's codes
+     4c  jib unload: copy INGSOL's 20' loose row with the new devan type and DEVAN20J999SKU
    ===================================================================================== */
-IF @FTAOwnerID IS NULL OR @INGSOLOwnerID IS NULL
-    PRINT '*** STEP 4 SKIPPED: set @FTAOwnerID and @INGSOLOwnerID at the top to fill DevanLookup ***';
-ELSE IF EXISTS (SELECT 1 FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID)
-    PRINT '*** STEP 4 SKIPPED: INGSOL already has DevanLookup rows ***';
+
+-- 4a
+UPDATE dl
+   SET DeletedFlag = 1,
+       LastAmendedDateTime = @Now
+FROM dbo.DevanLookup dl
+WHERE dl.OwnerID = @INGSOLOwnerID
+  AND dl.DeletedFlag = 0
+  AND dl.RateCollectionRateChargeCode NOT IN (SELECT RateChargeCode FROM dbo.RateCollection
+                                              WHERE RateCollectionDefnID = @DefnID AND DeletedFlag = 0);
+
+-- Column copy lists for 4b / 4c. The devan type column is the 6th column of the table;
+-- its name is printed below so you can check it in the dry run.
+DECLARE @DevanTypeCol sysname =
+    (SELECT name FROM (SELECT name, ROW_NUMBER() OVER (ORDER BY column_id) AS rn
+                       FROM sys.columns WHERE object_id = OBJECT_ID('dbo.DevanLookup')) x
+     WHERE rn = 6);
+PRINT 'DevanLookup devan-type column taken as: [' + @DevanTypeCol + ']';
+
+DECLARE @DLCols nvarchar(max), @DLSel nvarchar(max), @DLSql nvarchar(max);
+
+SELECT @DLCols = STUFF((
+        SELECT N',' + QUOTENAME(c.name)
+        FROM sys.columns c
+        WHERE c.object_id = OBJECT_ID('dbo.DevanLookup') AND c.is_identity = 0 AND c.is_computed = 0
+        ORDER BY c.column_id
+        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
+
+SELECT @DLSel = STUFF((
+        SELECT N',' + CASE
+                        WHEN c.name = 'OwnerID'                      THEN N'@INGSOLOwnerID'
+                        WHEN c.name = 'RateCollectionRateChargeCode' THEN N'ISNULL(@CodeOverride, [RateCollectionRateChargeCode])'
+                        WHEN c.name = @DevanTypeCol                  THEN N'ISNULL(@TypeOverride, ' + QUOTENAME(c.name) + N')'
+                        WHEN c.name IN ('CreatedDateTime', 'LastAmendedDateTime') THEN N'@Now'
+                        WHEN c.name IN ('CreatedMethod', 'LastAmendedMethod')     THEN N'''manual'''
+                        ELSE QUOTENAME(c.name) END
+        FROM sys.columns c
+        WHERE c.object_id = OBJECT_ID('dbo.DevanLookup') AND c.is_identity = 0 AND c.is_computed = 0
+        ORDER BY c.column_id
+        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
+
+DECLARE @DLParams nvarchar(400) =
+    N'@INGSOLOwnerID int, @FTAOwnerID int, @DefnID int, @Now datetime, @CodeOverride varchar(50), @TypeOverride int';
+
+-- 4b
+IF NOT EXISTS (SELECT 1 FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID AND DeletedFlag = 0)
+BEGIN
+    SET @DLSql = N'INSERT INTO dbo.DevanLookup (' + @DLCols + N') SELECT ' + @DLSel +
+                 N' FROM dbo.DevanLookup WHERE OwnerID = @FTAOwnerID AND DeletedFlag = 0' +
+                 N' AND RateCollectionRateChargeCode IN (SELECT RateChargeCode FROM dbo.RateCollection' +
+                 N' WHERE RateCollectionDefnID = @DefnID AND DeletedFlag = 0);';
+    EXEC sp_executesql @DLSql, @DLParams,
+         @INGSOLOwnerID, @FTAOwnerID, @DefnID, @Now, NULL, NULL;
+END;
+
+-- 4c
+IF @JibDevanTypeID IS NULL
+    PRINT '*** STEP 4c SKIPPED: create the jib devan type, then set @JibDevanTypeID at the top ***';
+ELSE IF EXISTS (SELECT 1 FROM dbo.DevanLookup
+                WHERE OwnerID = @INGSOLOwnerID AND RateCollectionRateChargeCode = 'DEVAN20J999SKU' AND DeletedFlag = 0)
+    PRINT '*** STEP 4c SKIPPED: INGSOL already has a DEVAN20J999SKU row ***';
 ELSE
 BEGIN
-    DECLARE @DLCols nvarchar(max), @DLSel nvarchar(max);
+    SET @DLSql = N'INSERT INTO dbo.DevanLookup (' + @DLCols + N') SELECT TOP (1) ' + @DLSel +
+                 N' FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID AND DeletedFlag = 0' +
+                 N' AND RateCollectionRateChargeCode = ''DEVAN20L999SKU'' ORDER BY ID; SET @Rows = @@ROWCOUNT;';
+    DECLARE @Rows int = 0;
+    SET @DLParams = @DLParams + N', @Rows int OUTPUT';
+    EXEC sp_executesql @DLSql, @DLParams,
+         @INGSOLOwnerID, @FTAOwnerID, @DefnID, @Now, 'DEVAN20J999SKU', @JibDevanTypeID, @Rows OUTPUT;
 
-    SELECT @DLCols = STUFF((
-            SELECT N',' + QUOTENAME(c.name)
-            FROM sys.columns c
-            WHERE c.object_id = OBJECT_ID('dbo.DevanLookup') AND c.is_identity = 0 AND c.is_computed = 0
-            ORDER BY c.column_id
-            FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
-
-    SELECT @DLSel = STUFF((
-            SELECT N',' + CASE c.name
-                            WHEN 'OwnerID'              THEN N'@INGSOLOwnerID'
-                            WHEN 'RateCollectionDefnID' THEN N'@DefnID'
-                            WHEN 'CreatedDateTime'      THEN N'@Now'
-                            WHEN 'LastAmendedDateTime'  THEN N'@Now'
-                            WHEN 'CreatedMethod'        THEN N'''manual'''
-                            WHEN 'LastAmendedMethod'    THEN N'''manual'''
-                            ELSE QUOTENAME(c.name) END
-            FROM sys.columns c
-            WHERE c.object_id = OBJECT_ID('dbo.DevanLookup') AND c.is_identity = 0 AND c.is_computed = 0
-            ORDER BY c.column_id
-            FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
-
-    DECLARE @DLSql nvarchar(max) =
-        N'INSERT INTO dbo.DevanLookup (' + @DLCols + N') SELECT ' + @DLSel +
-        N' FROM dbo.DevanLookup WHERE OwnerID = @FTAOwnerID' +
-        CASE WHEN COL_LENGTH('dbo.DevanLookup', 'DeletedFlag') IS NOT NULL THEN N' AND DeletedFlag = 0' ELSE N'' END +
-        N' AND RateCollectionRateChargeCode IN (SELECT RateChargeCode FROM dbo.RateCollection WHERE RateCollectionDefnID = @DefnID AND DeletedFlag = 0);';
-
-    EXEC sp_executesql @DLSql,
-         N'@INGSOLOwnerID int, @FTAOwnerID int, @DefnID int, @Now datetime',
-         @INGSOLOwnerID, @FTAOwnerID, @DefnID, @Now;
-
-    /* JIB UNLOAD (DEVAN20J999SKU): the receipt processor picks the loose devan code by
-       container size + smallest MaximumSKUCount that fits. A second 20' row with the same
-       MaximumSKUCount would make that pick arbitrary between drums and jib. Add it only
-       once you've decided how the two are told apart, e.g. by copying the DEVAN20L999SKU
-       row with a different MaximumSKUCount:
-
-    INSERT INTO dbo.DevanLookup (...) SELECT ... , 'DEVAN20J999SKU', ...
-    FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID AND RateCollectionRateChargeCode = 'DEVAN20L999SKU';
-    */
+    IF @Rows = 0
+        THROW 50007, 'Jib row not added: INGSOL has no live DEVAN20L999SKU DevanLookup row to copy.', 1;
 END;
 
 /* =====================================================================================
@@ -344,8 +387,9 @@ JOIN dbo.RateCode       r  ON r.ID  = rc.RateCodeID
 LEFT JOIN dbo.TableRate tr ON tr.RateID = r.ID
 ORDER BY m.Seq;
 
-IF @INGSOLOwnerID IS NOT NULL
-    SELECT * FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID;
+-- DevanLookup for INGSOL, deleted rows included. Expect live rows: 20/40 Loose 999999,
+-- 20/40 Pallet 999999 (+ 20 Jib if 4c ran), and the four *30SKU rows with DeletedFlag = 1.
+SELECT * FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID ORDER BY DeletedFlag, ID;
 
 /* =====================================================================================
    COMMIT SWITCH – leave 0 for a dry run
