@@ -84,7 +84,8 @@ OR COLUMNPROPERTY(OBJECT_ID('dbo.DevanLookup'),    'ID', 'IsIdentity') <> 1
    TemplateRateCodeID = FTA RateCode.ID to copy
    FunctionID         = NULL keeps the template's RateFunctionID
    Basic              = flat charge (per order / per container), rounded to 2dp
-   TableCharge        = per-unit charge for TableRate, rounded to 4dp (the column's scale)
+   All rate card values are rounded to 2 decimals (standard rounding, .005 rounds up).
+   TableCharge        = per-unit charge for TableRate, rounded to 2dp
    ===================================================================================== */
 DECLARE @Map TABLE (
     Seq                 int IDENTITY(1,1) PRIMARY KEY,
@@ -104,45 +105,45 @@ DECLARE @Map TABLE (
 INSERT INTO @Map (TemplateRCID, TemplateRateCodeID, ChargeCode, Description, FunctionID, Basic, TableCharge, CardLine)
 VALUES
 -- ---------------- INBOUND -----------------------------------------------------------------------------------
- ( 77, 74, 'MAN_RECEIPT',          'Manual Receipt',                         NULL, 18.15469 , NULL    , 'A14 Inwards receipt processing fee'),
- ( 88, 70, 'RECEIPT_PRIORITY',     'Priority Receipt',                       NULL, 112.68799, NULL    , 'A121 Priority GRAs'),
- ( 74, 65, 'LOADIN_PAL',           'Inwards Pallet Unloading',               NULL, NULL     , 3.56648 , 'A19 Inwards pallet unloading'),
- ( 47, 40, 'LOADIN_CTN',           'Inwards Carton Unloading',               NULL, NULL     , 1.45023 , 'A20 Inwards carton unloading'),
- ( 48, 41, 'DEVAN20L999SKU',       'Container Unloading 20 Loose Drums',     NULL, 445.12292, NULL    , 'A26 Container unloading 20 (L)'),
- ( 49, 42, 'DEVAN20P999SKU',       'Container Unloading 20 Pallet',          NULL, 157.76318, NULL    , 'A27 Container unloading 20 (P)'),
- ( 48, 41, 'DEVAN20J999SKU',       'Container Unloading 20 Jib Bulk Bags',   NULL, 219.74694, NULL    , 'A28 Container unloading 20 (#S) jib  ** NEW CODE **'),
- ( 50, 43, 'DEVAN40L999SKU',       'Container Unloading 40 Loose',           NULL, 557.81090, NULL    , 'A32 Container unloading 40 (L)'),
- ( 51, 44, 'DEVAN40P999SKU',       'Container Unloading 40 Pallet',          NULL, 332.43493, NULL    , 'A33 Container unloading 40 (P)'),
- ( 52, 78, 'WRAPIN_PAL',           'Inwards Pallet Wrapping',                NULL, NULL     , 4.78038 , 'A36 Inwards pallet wrapping'),
- ( 53, 45, 'PUTAWAY_PAL',          'Putaway Pallet',                         NULL, NULL     , 3.56648 , 'A40 Put away pallet'),
- ( 54, 46, 'PUTAWAY_CTN',          'Putaway Carton',                         NULL, NULL     , 0.96682 , 'A41 Put away carton'),
- ( 56, 48, 'PAL_ISSUE',            'Pallet Issue',                           NULL, NULL     , 1.81547 , 'A48 Pallet issue fee'),
- ( 55, 47, 'CONLIFT',              'Container Lift',                         NULL, NULL     , 50.71000, 'A49 Container lift charge (+ fuel levy)'),
+ ( 77, 74, 'MAN_RECEIPT',          'Manual Receipt',                         NULL, 18.15    , NULL    , 'A14 Inwards receipt processing fee'),
+ ( 88, 70, 'RECEIPT_PRIORITY',     'Priority Receipt',                       NULL, 112.69   , NULL    , 'A121 Priority GRAs'),
+ ( 74, 65, 'LOADIN_PAL',           'Inwards Pallet Unloading',               NULL, NULL     , 3.57    , 'A19 Inwards pallet unloading'),
+ ( 47, 40, 'LOADIN_CTN',           'Inwards Carton Unloading',               NULL, NULL     , 1.45    , 'A20 Inwards carton unloading'),
+ ( 48, 41, 'DEVAN20L999SKU',       'Container Unloading 20 Loose Drums',     NULL, 445.12   , NULL    , 'A26 Container unloading 20 (L)'),
+ ( 49, 42, 'DEVAN20P999SKU',       'Container Unloading 20 Pallet',          NULL, 157.76   , NULL    , 'A27 Container unloading 20 (P)'),
+ ( 48, 41, 'DEVAN20J999SKU',       'Container Unloading 20 Jib Bulk Bags',   NULL, 219.75   , NULL    , 'A28 Container unloading 20 (#S) jib  ** NEW CODE **'),
+ ( 50, 43, 'DEVAN40L999SKU',       'Container Unloading 40 Loose',           NULL, 557.81   , NULL    , 'A32 Container unloading 40 (L)'),
+ ( 51, 44, 'DEVAN40P999SKU',       'Container Unloading 40 Pallet',          NULL, 332.43   , NULL    , 'A33 Container unloading 40 (P)'),
+ ( 52, 78, 'WRAPIN_PAL',           'Inwards Pallet Wrapping',                NULL, NULL     , 4.78    , 'A36 Inwards pallet wrapping'),
+ ( 53, 45, 'PUTAWAY_PAL',          'Putaway Pallet',                         NULL, NULL     , 3.57    , 'A40 Put away pallet'),
+ ( 54, 46, 'PUTAWAY_CTN',          'Putaway Carton',                         NULL, NULL     , 0.97    , 'A41 Put away carton'),
+ ( 56, 48, 'PAL_ISSUE',            'Pallet Issue',                           NULL, NULL     , 1.82    , 'A48 Pallet issue fee'),
+ ( 55, 47, 'CONLIFT',              'Container Lift',                         NULL, NULL     , 50.71   , 'A49 Container lift charge (+ fuel levy)'),
 -- ---------------- STORAGE (TemplateRateCodeID 50 = FTA STG_PAL_120_120_180) --------------------------------
- ( 57, 50, 'STG_PAL_120_120_180',  'Storage 1.2 x 1.2 x 1.8 Dry <1000Kg',    NULL, NULL     , 4.58640 , 'A53 Storage per pallet (dry)'),
- ( 58, 50, 'STG_PAL_TC_120_120_180','Storage Temp Ctrl 1.2 x 1.2 x 1.8 <1000Kg', NULL, NULL , 6.21920 , 'A56 Storage per pallet (TC)'),
- ( 57, 50, 'STG_PAL_DG_120_120_180','Storage DG 1.2 x 1.2 x 1.8 <1000Kg',    NULL, NULL     , 5.64720 , 'A78 Storage per pallet (DG)'),
- ( 60, 52, 'PALHIRE_CHEPLOS',      'Pallet Hire Chep/Loscam',                NULL, NULL     , 1.22720 , 'A80 Pallet hire'),
- ( 90, 71, 'PALHIRE_PLASTIC',      'Pallet Hire Plastic',                    NULL, NULL     , 3.42160 , 'A81 Pallet hire (plastic)'),
+ ( 57, 50, 'STG_PAL_120_120_180',  'Storage 1.2 x 1.2 x 1.8 Dry <1000Kg',    NULL, NULL     , 4.59    , 'A53 Storage per pallet (dry)'),
+ ( 58, 50, 'STG_PAL_TC_120_120_180','Storage Temp Ctrl 1.2 x 1.2 x 1.8 <1000Kg', NULL, NULL , 6.22    , 'A56 Storage per pallet (TC)'),
+ ( 57, 50, 'STG_PAL_DG_120_120_180','Storage DG 1.2 x 1.2 x 1.8 <1000Kg',    NULL, NULL     , 5.65    , 'A78 Storage per pallet (DG)'),
+ ( 60, 52, 'PALHIRE_CHEPLOS',      'Pallet Hire Chep/Loscam',                NULL, NULL     , 1.23    , 'A80 Pallet hire'),
+ ( 90, 71, 'PALHIRE_PLASTIC',      'Pallet Hire Plastic',                    NULL, NULL     , 3.42    , 'A81 Pallet hire (plastic)'),
 -- ---------------- ORDER FULFILMENT --------------------------------------------------------------------------
- ( 63, 55, 'ORDER_MAN',            'Manual Order',                           NULL, 9.62521  , NULL    , 'A85 Order processing fee'),   -- FTA row 63 points at RateCode 56 (Priority) - wrong; use 55
- ( 62, 81, 'ORDER_EDI',            'EDI Order',                              NULL, 4.78038  , NULL    , 'A86 EDI order processing fee'),
- ( 75, 56, 'ORDER_PRIORITY',       'Priority Order',                         NULL, 28.17737 , NULL    , 'A88 Priority order fee'),
- ( 64, 57, 'PICK_PAL',             'Full Pallet Pick',                       NULL, NULL     , 3.56648 , 'A89 Full pallet pick'),
- ( 66, 58, 'PICK_CTN',             'Carton Pick',                            NULL, NULL     , 0.96682 , 'A91 Inner/unit pick'),
- ( 67, 59, 'WRAPOUT_PAL',          'Outwards Pallet Wrapping',               NULL, NULL     , 4.78038 , 'A96 Outwards pallet wrapping'),
- ( 68, 60, 'LABELOUT',             'Outwards Labelling',                     NULL, NULL     , 0.41895 , 'A99 Outwards labeling'),
+ ( 63, 55, 'ORDER_MAN',            'Manual Order',                           NULL, 9.63     , NULL    , 'A85 Order processing fee'),   -- FTA row 63 points at RateCode 56 (Priority) - wrong; use 55
+ ( 62, 81, 'ORDER_EDI',            'EDI Order',                              NULL, 4.78     , NULL    , 'A86 EDI order processing fee'),
+ ( 75, 56, 'ORDER_PRIORITY',       'Priority Order',                         NULL, 28.18    , NULL    , 'A88 Priority order fee'),
+ ( 64, 57, 'PICK_PAL',             'Full Pallet Pick',                       NULL, NULL     , 3.57    , 'A89 Full pallet pick'),
+ ( 66, 58, 'PICK_CTN',             'Carton Pick',                            NULL, NULL     , 0.97    , 'A91 Inner/unit pick'),
+ ( 67, 59, 'WRAPOUT_PAL',          'Outwards Pallet Wrapping',               NULL, NULL     , 4.78    , 'A96 Outwards pallet wrapping'),
+ ( 68, 60, 'LABELOUT',             'Outwards Labelling',                     NULL, NULL     , 0.42    , 'A99 Outwards labeling'),
 -- ---------------- DESPATCH ----------------------------------------------------------------------------------
- ( 69, 61, 'LOADOUT_PAL',          'Truckload Pallet',                       NULL, NULL     , 3.56648 , 'A101 Truckload pallet'),
- ( 70, 62, 'LOADOUT_CTN',          'Truckload Carton',                       NULL, NULL     , 0.96682 , 'A103 Truckload carton'),
- ( 71, 63, 'CONNOTE_MAN',          '3rd Party Connote',                      NULL, NULL     , 9.07734 , 'A109 3rd party con note preparation'),
+ ( 69, 61, 'LOADOUT_PAL',          'Truckload Pallet',                       NULL, NULL     , 3.57    , 'A101 Truckload pallet'),
+ ( 70, 62, 'LOADOUT_CTN',          'Truckload Carton',                       NULL, NULL     , 0.97    , 'A103 Truckload carton'),
+ ( 71, 63, 'CONNOTE_MAN',          '3rd Party Connote',                      NULL, NULL     , 9.08    , 'A109 3rd party con note preparation'),
  -- PAL_DELAY is billed per pallet per DAY (OrderDataHolder qty = PalletHireDelayDays). The card is per WEEK,
- -- so 1.21389 / 7 = 0.17341. FTA did the same: its TableRate is 0.1350 (= 0.945 / 7).
- ( 72, 64, 'PAL_DELAY',            'Delay Pallet',                           NULL, NULL     , 0.17341 , 'A110 Delay pallet charge ($1.21389/wk = /7 per day)'),
+ -- so 1.21389 / 7 = 0.17341 -> 0.17. FTA did the same: its TableRate is 0.1350 (= 0.945 / 7).
+ ( 72, 64, 'PAL_DELAY',            'Delay Pallet',                           NULL, NULL     , 0.17    , 'A110 Delay pallet charge ($1.21389/wk = /7 per day = 0.17)'),
 -- ---------------- VALUE ADDED -------------------------------------------------------------------------------
- ( 83, 76, 'STRAPOUT_PAL',         'Strap out Pallet',                       NULL, NULL     , 6.70327 , 'A124 Pallet strapping'),
- ( 84, 68, 'CAPOUT_PAL',           'Pallet cap Outbound',                    NULL, NULL     , 1.12795 , 'A125 Pallet capping'),
- (101, 92, 'PAL_PLAS_PURCH',       'Plastic Pallet purchase',                NULL, NULL     , 32.76438, 'A127 Plastic pallet purchase (2nd hand)');
+ ( 83, 76, 'STRAPOUT_PAL',         'Strap out Pallet',                       NULL, NULL     , 6.70    , 'A124 Pallet strapping'),
+ ( 84, 68, 'CAPOUT_PAL',           'Pallet cap Outbound',                    NULL, NULL     , 1.13    , 'A125 Pallet capping'),
+ (101, 92, 'PAL_PLAS_PURCH',       'Plastic Pallet purchase',                NULL, NULL     , 32.76   , 'A127 Plastic pallet purchase (2nd hand)');
 
 /* Every template must exist and belong to FTA */
 IF EXISTS (SELECT 1 FROM @Map m
@@ -185,7 +186,7 @@ UPDATE m SET NewRCID = o.NewID FROM @Map m JOIN @RCOut o ON o.Seq = m.Seq;
      - per-unit rates: exactly one live TableRate row with the same TableBreak,
                        TableUnits and TableCharge
    One with the same RateCode name is preferred. Codes created earlier in this run count
-   too, so e.g. LOADIN_PAL / PUTAWAY_PAL / PICK_PAL / LOADOUT_PAL ($3.5665) share one.
+   too, so e.g. LOADIN_PAL / PUTAWAY_PAL / PICK_PAL / LOADOUT_PAL ($3.57) share one.
    ===================================================================================== */
 DECLARE @Seq int = 0, @Code varchar(50), @Desc varchar(100), @TplRateCodeID int,
         @Basic decimal(18,5), @TableCharge decimal(18,5), @NewRCID int,
@@ -211,7 +212,7 @@ BEGIN
     SELECT @SrcTableRateID = NULL, @TBreak = NULL, @TUnits = NULL;
     IF @TableCharge IS NOT NULL
     BEGIN
-        SET @TableCharge   = ROUND(@TableCharge, 4);
+        SET @TableCharge   = ROUND(@TableCharge, 2);
         SET @SrcRateCodeID = @TplRateCodeID;
         SELECT @Cnt = COUNT(*) FROM dbo.TableRate WHERE RateID = @SrcRateCodeID AND DeletedFlag = 0;
         IF @Cnt = 0
