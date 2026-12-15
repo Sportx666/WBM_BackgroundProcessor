@@ -185,14 +185,19 @@ UPDATE m SET NewRCID = o.NewID FROM @Map m JOIN @RCOut o ON o.Seq = m.Seq;
      - flat rates:     no TableRate rows
      - per-unit rates: exactly one live TableRate row with the same TableBreak,
                        TableUnits and TableCharge
-   One with the same RateCode name is preferred. Codes created earlier in this run count
-   too, so e.g. LOADIN_PAL / PUTAWAY_PAL / PICK_PAL / LOADOUT_PAL ($3.57) share one.
+   and it is for the same kind of charge, i.e. either
+     - another client's RateCode already used for the SAME RateFunction, or
+     - a RateCode used only by INGSOL (created earlier in this run), so e.g.
+       LOADIN_PAL / PUTAWAY_PAL / PICK_PAL / LOADOUT_PAL ($3.57) share one.
+   Another client's code for a different charge is never borrowed just because the
+   amount matches (e.g. FTA's PALCAP 0.42 is not used for INGSOL's labelling).
+   One with the same RateCode name is preferred.
    ===================================================================================== */
 DECLARE @Seq int = 0, @Code varchar(50), @Desc varchar(100), @TplRateCodeID int,
         @Basic decimal(18,5), @TableCharge decimal(18,5), @NewRCID int,
         @RateType int, @MinCharge decimal(18,5), @BasicVal decimal(18,5), @Incl int, @Fuel int,
         @SrcRateCodeID int, @SrcTableRateID int, @TBreak int, @TUnits int,
-        @RateCodeID int, @Cnt int, @Msg nvarchar(400);
+        @RateCodeID int, @Cnt int, @Msg nvarchar(400), @FunctionID int;
 
 WHILE 1 = 1
 BEGIN
@@ -231,6 +236,7 @@ BEGIN
 
     /* reuse? */
     SET @RateCodeID = NULL;
+    SELECT @FunctionID = RateFunctionID FROM dbo.RateCollection WHERE ID = @NewRCID;
     IF @ReuseExistingRates = 1
         SELECT TOP (1) @RateCodeID = r.ID
         FROM dbo.RateCode r
@@ -250,6 +256,12 @@ BEGIN
                                  AND t.TableCharge = @TableCharge
                                  AND t.TableBreak  = @TBreak
                                  AND t.TableUnits  = @TUnits)))
+          AND (   EXISTS (SELECT 1 FROM dbo.RateCollection x
+                          WHERE x.RateCodeID = r.ID AND x.DeletedFlag = 0 AND x.RateFunctionID = @FunctionID)
+               OR (    EXISTS (SELECT 1 FROM dbo.RateCollection x
+                               WHERE x.RateCodeID = r.ID AND x.DeletedFlag = 0 AND x.RateCollectionDefnID = @DefnID)
+                   AND NOT EXISTS (SELECT 1 FROM dbo.RateCollection x
+                                   WHERE x.RateCodeID = r.ID AND x.DeletedFlag = 0 AND x.RateCollectionDefnID <> @DefnID)))
         ORDER BY CASE WHEN r.RateCode = @Code THEN 0 ELSE 1 END, r.ID;
 
     IF @RateCodeID IS NOT NULL
