@@ -1,23 +1,24 @@
 /* =====================================================================================
    Ingredient Solutions (INGSOL) – rate set-up
    Rate card: "Ingredient Solutions Australia - 061025.xlsx"
-   Template:  FTA Food Solutions (RateCollectionDefnID = 2)
+   Template:  FTA Food Solutions (RateCollectionDefnID 2, OwnerID 6)
+   Target:    INGSOL            (RateCollectionDefnID 4, OwnerID 19)
 
-   What this script does (single batch, single transaction):
-     Step 1a  RateCollectionDefn  – INGSOL row (skipped if it already exists; it does: ID 4)
-     Step 1b  RateCollection      – copies the FTA rows that the rate card needs, plus a new
+   Single batch, single transaction:
+     Step 1a  RateCollectionDefn  – INGSOL row (already exists: ID 4, so skipped)
+     Step 1b  RateCollection      – copies the FTA rows the rate card needs, plus a new
                                     DEVAN20J999SKU row for the jib unload
-     Step 2   RateCode            – copies the FTA RateCode for each row, sets the new rate,
-                                    then updates RateCollection.RateCodeID to point at it
-     Step 3   TableRate           – per-unit rates: copies the template's TableRate row(s)
-                                    and sets TableCharge to the rate card value
-     Step 4   DevanLookup         – removes INGSOL's *30SKU rows (no SKU limit on this card)
-                                    and adds the jib unload row
+     Step 2   RateCode / TableRate – for each row: REUSES an existing RateCode if one with
+                                    exactly the same rate already exists (including one
+                                    created earlier in this run), otherwise copies FTA's
+                                    RateCode (+ TableRate) with the rate card value.
+                                    RateCollection.RateCodeID is then pointed at it.
+     Step 3   ContainerUnloadType – new "Jib Unload" type (reused if one already exists)
+     Step 4   DevanLookup         – removes INGSOL's *30SKU rows (no SKU limit on this
+                                    card) and adds the 20' jib row
+     Step 5   Owner               – points INGSOL at RateCollectionDefn 4
 
-   TableRate and DevanLookup are copied column by column (read from sys.columns), so the
-   script does not need to know every column in those two tables.
-
-   SAFETY: it runs as a DRY RUN by default. It shows the result and then ROLLS BACK.
+   SAFETY: DRY RUN by default. It shows the result and then ROLLS BACK.
            Set @Commit = 1 (at the bottom) only once the output looks right.
    ===================================================================================== */
 
@@ -28,21 +29,25 @@ USE [WarehouseBillingModule];
 
 BEGIN TRANSACTION;
 
-DECLARE @Now            datetime = GETDATE();
-DECLARE @CompanyID      int      = 19;
-DECLARE @FTADefnID      int      = 2;
+DECLARE @Now                     datetime = GETDATE();
+DECLARE @CompanyID               int      = 19;
+DECLARE @FTADefnID               int      = 2;
+DECLARE @FTAOwnerID              int      = 6;     -- 06400 FTA FOOD SOLUTIONS PTY LTD
+DECLARE @INGSOLOwnerID           int      = 19;    -- 07690 INGREDIENT SOLUTIONS AUSTRALIA PTY LTD
 
-DECLARE @FTAOwnerID     int      = 6;     -- Owner 06400 FTA FOOD SOLUTIONS PTY LTD
-DECLARE @INGSOLOwnerID  int      = 19;    -- Owner 07690 INGREDIENT SOLUTIONS AUSTRALIA PTY LTD
+/* 1 = reuse a RateCode when an identical rate already exists. 0 = always create new ones. */
+DECLARE @ReuseExistingRates      bit      = 1;
 
-/* >>> FILL IN for the jib unload (Step 4c) <<<
-   The ID of the new "Jib" devan type, created in the table that holds the devan types
-   (1 = Pallet, 2 = Loose, 3 = Oil drums). Left NULL, Step 4c is skipped.            */
-DECLARE @JibDevanTypeID int      = NULL;
+/* TableRate row to copy (TableBreak 9999, TableUnits 1) when an FTA RateCode has none of
+   its own (only FTA's storage RateCode 50). 65 = FTA LOADIN_PAL.                         */
+DECLARE @FallbackTableRateCodeID int      = 65;
 
-/* TableRate template to fall back on when an FTA RateCode has no TableRate row of its own
-   (only FTA's storage code 50 has none). 65 = FTA LOADIN_PAL.                              */
-DECLARE @FallbackTableRateCodeID int = 65;
+/* Container unload types: 1 = Pallet, 2 = Loose, 3 = Oil drums. The jib type is created
+   as a copy of the row below, with its description/code changed.                        */
+DECLARE @UnloadTypeTable         sysname  = N'dbo.ContainerUnloadType';
+DECLARE @UnloadTypeTemplateID    int      = 3;
+DECLARE @JibDescription          nvarchar(100) = N'Jib Unload';
+DECLARE @JibCode                 nvarchar(20)  = N'JIB';
 
 /* =====================================================================================
    STEP 1a – RateCollectionDefn
@@ -69,15 +74,17 @@ IF EXISTS (SELECT 1 FROM dbo.RateCollection WHERE RateCollectionDefnID = @DefnID
 
 IF COLUMNPROPERTY(OBJECT_ID('dbo.RateCollection'), 'ID', 'IsIdentity') <> 1
 OR COLUMNPROPERTY(OBJECT_ID('dbo.RateCode'),       'ID', 'IsIdentity') <> 1
-    THROW 50002, 'RateCollection.ID / RateCode.ID is not an IDENTITY column. This script needs a change before it can run.', 1;
+OR COLUMNPROPERTY(OBJECT_ID('dbo.TableRate'),      'ID', 'IsIdentity') <> 1
+OR COLUMNPROPERTY(OBJECT_ID('dbo.DevanLookup'),    'ID', 'IsIdentity') <> 1
+    THROW 50002, 'An ID column is not IDENTITY. This script needs a change before it can run.', 1;
 
 /* =====================================================================================
    Rate card -> template mapping
    TemplateRCID       = FTA RateCollection.ID to copy
-   TemplateRateCodeID = FTA RateCode.ID to copy (usually the one the FTA row points at)
+   TemplateRateCodeID = FTA RateCode.ID to copy
    FunctionID         = NULL keeps the template's RateFunctionID
-   Basic              = flat charge (per order / per container). Rounded to 2dp.
-   TableCharge        = per-unit charge, written to TableRate. Rounded to 4dp (the column's scale).
+   Basic              = flat charge (per order / per container), rounded to 2dp
+   TableCharge        = per-unit charge for TableRate, rounded to 4dp (the column's scale)
    ===================================================================================== */
 DECLARE @Map TABLE (
     Seq                 int IDENTITY(1,1) PRIMARY KEY,
@@ -90,7 +97,8 @@ DECLARE @Map TABLE (
     TableCharge         decimal(18,5)  NULL,
     CardLine            varchar(100)   NOT NULL,
     NewRCID             int            NULL,
-    NewRateCodeID       int            NULL
+    NewRateCodeID       int            NULL,
+    RateCodeAction      varchar(10)    NULL
 );
 
 INSERT INTO @Map (TemplateRCID, TemplateRateCodeID, ChargeCode, Description, FunctionID, Basic, TableCharge, CardLine)
@@ -170,226 +178,315 @@ OUTPUT s.Seq, inserted.ID INTO @RCOut (Seq, NewID);
 UPDATE m SET NewRCID = o.NewID FROM @Map m JOIN @RCOut o ON o.Seq = m.Seq;
 
 /* =====================================================================================
-   STEP 2 – RateCode (copied from FTA's RateCode, new rate, then linked back)
+   STEP 2 – RateCode + TableRate, reusing identical rates
+   A RateCode is reused when it is live, has no pending change (DateOfChange NULL) and
+   matches exactly: RateType, MinimumCharge, Basic, IncludedUnits, ApplyFuelLevy, and
+     - flat rates:     no TableRate rows
+     - per-unit rates: exactly one live TableRate row with the same TableBreak,
+                       TableUnits and TableCharge
+   One with the same RateCode name is preferred. Codes created earlier in this run count
+   too, so e.g. LOADIN_PAL / PUTAWAY_PAL / PICK_PAL / LOADOUT_PAL ($3.5665) share one.
    ===================================================================================== */
-DECLARE @RCodeOut TABLE (Seq int, NewID int);
-
-MERGE INTO dbo.RateCode AS t
-USING (SELECT m.Seq, m.ChargeCode, m.Description AS NewDescription, m.Basic AS NewBasicValue, r.*
-       FROM @Map m
-       JOIN dbo.RateCode r ON r.ID = m.TemplateRateCodeID) AS s
-   ON 1 = 0
-WHEN NOT MATCHED THEN
-    INSERT (RateCode, Description, RateType, MinimumCharge, Basic, IncludedUnits,
-            NewMinimumCharge, NewBasic, NewIncludedUnits,
-            CreatedDateTime, CreatedMethod, CreatedUserID,
-            LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID,
-            DeletedFlag, DateOfChange, ApplyFuelLevy)
-    VALUES (s.ChargeCode, s.NewDescription, s.RateType, s.MinimumCharge,
-            CASE WHEN s.NewBasicValue IS NULL THEN s.Basic ELSE ROUND(s.NewBasicValue, 2) END,
-            s.IncludedUnits,                       -- devan = 99999 (no limit), per-order = 1, per-unit = 0
-            s.NewMinimumCharge, s.NewBasic, s.NewIncludedUnits,
-            @Now, 'manual', s.CreatedUserID,
-            @Now, 'manual', s.LastAmendedUserID,
-            0, NULL, s.ApplyFuelLevy)              -- CONLIFT keeps ApplyFuelLevy = 1
-OUTPUT s.Seq, inserted.ID INTO @RCodeOut (Seq, NewID);
-
-UPDATE m SET NewRateCodeID = o.NewID FROM @Map m JOIN @RCodeOut o ON o.Seq = m.Seq;
-
-UPDATE rc
-   SET RateCodeID          = m.NewRateCodeID,
-       LastAmendedDateTime = @Now
-FROM dbo.RateCollection rc
-JOIN @Map m ON m.NewRCID = rc.ID;
-
-/* =====================================================================================
-   STEP 3 – TableRate (per-unit charges)
-   Copies the template RateCode's TableRate row (TableBreak 9999, tier 1), and sets
-   RateID -> new RateCode, TableCharge -> rate card value, any New... column -> 0
-   (so FTA's pending values aren't carried over).
-   ===================================================================================== */
-IF COL_LENGTH('dbo.TableRate', 'RateID') IS NULL OR COL_LENGTH('dbo.TableRate', 'TableCharge') IS NULL
-    THROW 50008, 'TableRate has no RateID / TableCharge column. Check the column names in Step 3.', 1;
-
-DECLARE @TRCols nvarchar(max), @TRSel nvarchar(max), @TRFilter nvarchar(200) = N'';
-
-SELECT @TRCols = STUFF((
-        SELECT N',' + QUOTENAME(c.name)
-        FROM sys.columns c
-        WHERE c.object_id = OBJECT_ID('dbo.TableRate') AND c.is_identity = 0 AND c.is_computed = 0
-        ORDER BY c.column_id
-        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
-
-SELECT @TRSel = STUFF((
-        SELECT N',' + CASE c.name
-                        WHEN 'RateID'              THEN N'@NewRateCodeID'
-                        WHEN 'TableCharge'         THEN N'@TableCharge'
-                        WHEN 'CreatedDateTime'     THEN N'@Now'
-                        WHEN 'LastAmendedDateTime' THEN N'@Now'
-                        WHEN 'CreatedMethod'       THEN N'''manual'''
-                        WHEN 'LastAmendedMethod'   THEN N'''manual'''
-                        WHEN 'DateOfChange'        THEN N'NULL'
-                        ELSE CASE WHEN c.name LIKE 'New%' THEN N'0' ELSE QUOTENAME(c.name) END END
-        FROM sys.columns c
-        WHERE c.object_id = OBJECT_ID('dbo.TableRate') AND c.is_identity = 0 AND c.is_computed = 0
-        ORDER BY c.column_id
-        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
-
-IF COL_LENGTH('dbo.TableRate', 'DeletedFlag') IS NOT NULL
-    SET @TRFilter = N' AND DeletedFlag = 0';
-
-DECLARE @TRSql nvarchar(max) =
-    N'INSERT INTO dbo.TableRate (' + @TRCols + N') SELECT ' + @TRSel +
-    N' FROM dbo.TableRate WHERE RateID = @SrcRateCodeID' + @TRFilter + N';';
-
-DECLARE @Seq int = 0, @SrcRateCodeID int, @NewRateCodeID int, @TableCharge decimal(18,5), @Code varchar(50), @Cnt int, @Msg nvarchar(400);
+DECLARE @Seq int = 0, @Code varchar(50), @Desc varchar(100), @TplRateCodeID int,
+        @Basic decimal(18,5), @TableCharge decimal(18,5), @NewRCID int,
+        @RateType int, @MinCharge decimal(18,5), @BasicVal decimal(18,5), @Incl int, @Fuel int,
+        @SrcRateCodeID int, @SrcTableRateID int, @TBreak int, @TUnits int,
+        @RateCodeID int, @Cnt int, @Msg nvarchar(400);
 
 WHILE 1 = 1
 BEGIN
-    SELECT TOP (1) @Seq = Seq, @SrcRateCodeID = TemplateRateCodeID, @NewRateCodeID = NewRateCodeID,
-                   @TableCharge = TableCharge, @Code = ChargeCode
-    FROM @Map WHERE Seq > @Seq AND TableCharge IS NOT NULL ORDER BY Seq;
+    SELECT TOP (1) @Seq = Seq, @Code = ChargeCode, @Desc = Description, @TplRateCodeID = TemplateRateCodeID,
+                   @Basic = Basic, @TableCharge = TableCharge, @NewRCID = NewRCID
+    FROM @Map WHERE Seq > @Seq ORDER BY Seq;
     IF @@ROWCOUNT = 0 BREAK;
 
-    SELECT @Cnt = COUNT(*) FROM dbo.TableRate WHERE RateID = @SrcRateCodeID;
-    IF @Cnt = 0
+    SELECT @RateType  = RateType,
+           @MinCharge = MinimumCharge,
+           @Incl      = IncludedUnits,
+           @Fuel      = ApplyFuelLevy,
+           @BasicVal  = CASE WHEN @Basic IS NULL THEN Basic ELSE ROUND(@Basic, 2) END
+    FROM dbo.RateCode WHERE ID = @TplRateCodeID;
+
+    /* per-unit: find the TableRate row to copy */
+    SELECT @SrcTableRateID = NULL, @TBreak = NULL, @TUnits = NULL;
+    IF @TableCharge IS NOT NULL
     BEGIN
-        SET @SrcRateCodeID = @FallbackTableRateCodeID;
-        SELECT @Cnt = COUNT(*) FROM dbo.TableRate WHERE RateID = @SrcRateCodeID;
+        SET @TableCharge   = ROUND(@TableCharge, 4);
+        SET @SrcRateCodeID = @TplRateCodeID;
+        SELECT @Cnt = COUNT(*) FROM dbo.TableRate WHERE RateID = @SrcRateCodeID AND DeletedFlag = 0;
+        IF @Cnt = 0
+        BEGIN
+            SET @SrcRateCodeID = @FallbackTableRateCodeID;
+            SELECT @Cnt = COUNT(*) FROM dbo.TableRate WHERE RateID = @SrcRateCodeID AND DeletedFlag = 0;
+        END;
+        IF @Cnt <> 1
+        BEGIN
+            SET @Msg = N'TableRate template for ' + @Code + N' has ' + CAST(@Cnt AS nvarchar(10)) + N' rows; expected 1.';
+            THROW 50005, @Msg, 1;
+        END;
+        SELECT @SrcTableRateID = ID, @TBreak = TableBreak, @TUnits = TableUnits
+        FROM dbo.TableRate WHERE RateID = @SrcRateCodeID AND DeletedFlag = 0;
     END;
 
-    IF @Cnt = 0
+    /* reuse? */
+    SET @RateCodeID = NULL;
+    IF @ReuseExistingRates = 1
+        SELECT TOP (1) @RateCodeID = r.ID
+        FROM dbo.RateCode r
+        WHERE r.DeletedFlag = 0
+          AND r.DateOfChange IS NULL
+          AND r.RateType      = @RateType
+          AND r.MinimumCharge = @MinCharge
+          AND r.Basic         = @BasicVal
+          AND r.IncludedUnits = @Incl
+          AND r.ApplyFuelLevy = @Fuel
+          AND (   (@TableCharge IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM dbo.TableRate t WHERE t.RateID = r.ID AND t.DeletedFlag = 0))
+               OR (@TableCharge IS NOT NULL
+                   AND (SELECT COUNT(*) FROM dbo.TableRate t WHERE t.RateID = r.ID AND t.DeletedFlag = 0) = 1
+                   AND EXISTS (SELECT 1 FROM dbo.TableRate t
+                               WHERE t.RateID = r.ID AND t.DeletedFlag = 0 AND t.DateOfChange IS NULL
+                                 AND t.TableCharge = @TableCharge
+                                 AND t.TableBreak  = @TBreak
+                                 AND t.TableUnits  = @TUnits)))
+        ORDER BY CASE WHEN r.RateCode = @Code THEN 0 ELSE 1 END, r.ID;
+
+    IF @RateCodeID IS NOT NULL
+        UPDATE @Map SET RateCodeAction = 'reused' WHERE Seq = @Seq;
+    ELSE
     BEGIN
-        SET @Msg = N'No TableRate template found for ' + @Code + N' (and none on the fallback RateCode).';
-        THROW 50005, @Msg, 1;
-    END;
-    IF @Cnt > 1
-    BEGIN
-        SET @Msg = N'TableRate template for ' + @Code + N' has more than one tier. Check it before copying a single rate onto every tier.';
-        THROW 50006, @Msg, 1;
+        INSERT INTO dbo.RateCode
+              (RateCode, Description, RateType, MinimumCharge, Basic, IncludedUnits,
+               NewMinimumCharge, NewBasic, NewIncludedUnits,
+               CreatedDateTime, CreatedMethod, CreatedUserID,
+               LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID,
+               DeletedFlag, DateOfChange, ApplyFuelLevy)
+        SELECT @Code, @Desc, RateType, MinimumCharge, @BasicVal,
+               IncludedUnits,                  -- devan 99999 (no limit), per-order 1, per-unit 0
+               NewMinimumCharge, NewBasic, NewIncludedUnits,
+               @Now, 'manual', CreatedUserID,
+               @Now, 'manual', LastAmendedUserID,
+               0, NULL, ApplyFuelLevy          -- CONLIFT keeps ApplyFuelLevy = 1
+        FROM dbo.RateCode WHERE ID = @TplRateCodeID;
+
+        SET @RateCodeID = SCOPE_IDENTITY();
+
+        IF @TableCharge IS NOT NULL
+            INSERT INTO dbo.TableRate
+                  (RateID, TableBreak, TableUnits, TableCharge, NewTableCharge,
+                   CreatedDateTime, CreatedMethod, CreatedUserID,
+                   LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID,
+                   DeletedFlag, DateOfChange)
+            SELECT @RateCodeID, TableBreak, TableUnits, @TableCharge, 0,
+                   @Now, 'manual', CreatedUserID,
+                   @Now, 'manual', LastAmendedUserID,
+                   0, NULL
+            FROM dbo.TableRate WHERE ID = @SrcTableRateID;
+
+        UPDATE @Map SET RateCodeAction = 'created' WHERE Seq = @Seq;
     END;
 
-    SET @TableCharge = ROUND(@TableCharge, 4);
+    UPDATE @Map SET NewRateCodeID = @RateCodeID WHERE Seq = @Seq;
 
-    EXEC sp_executesql @TRSql,
-         N'@NewRateCodeID int, @TableCharge decimal(18,5), @Now datetime, @SrcRateCodeID int',
-         @NewRateCodeID, @TableCharge, @Now, @SrcRateCodeID;
+    UPDATE dbo.RateCollection
+       SET RateCodeID = @RateCodeID, LastAmendedDateTime = @Now
+     WHERE ID = @NewRCID;
 END;
 
 /* =====================================================================================
-   STEP 4 – DevanLookup
-   DevanLookup columns, in table order: ID, CompanyID, OwnerID, <flag>, ContainerSizeID,
-   <devan type: 1 = Pallet, 2 = Loose, 3 = Oil drums>, MaximumSKUCount,
-   RateCollectionRateChargeCode, audit columns, DeletedFlag.
+   STEP 3 – ContainerUnloadType: "Jib Unload"
+   Reuses a live type whose text already mentions "jib". Otherwise copies type 3 (Oil
+   drums), putting @JibDescription in description/name columns and @JibCode in code /
+   PublicID columns. The table's columns are read from sys.columns. Check the new row in
+   the dry-run output.
+   ===================================================================================== */
+DECLARE @JibDevanTypeID int = NULL, @UTObj int = OBJECT_ID(@UnloadTypeTable),
+        @UTSql nvarchar(max), @UTWhere nvarchar(max), @UTCols nvarchar(max), @UTSel nvarchar(max),
+        @UTDel nvarchar(100) = N'';
 
-   INGSOL (OwnerID 19) already has 8 rows, added 15/12 as a copy of Biopak's set, which
-   splits each container by SKU count (<= 30 and 999999). The rate card has no SKU limit,
-   and INGSOL has no *30SKU rate codes: a container with 30 SKUs or fewer would pick
-   DEVAN20L30SKU, find no INGSOL rate and charge nothing. So:
-     4a  soft-delete INGSOL rows whose charge code is not in the INGSOL rate collection
-     4b  if INGSOL has no rows left at all, copy FTA's rows (owner 6) for INGSOL's codes
-     4c  jib unload: copy INGSOL's 20' loose row with the new devan type and DEVAN20J999SKU
+IF @UTObj IS NULL
+BEGIN
+    SET @Msg = N'Table ' + @UnloadTypeTable + N' not found. Set @UnloadTypeTable at the top.';
+    THROW 50010, @Msg, 1;
+END;
+
+IF COL_LENGTH(@UnloadTypeTable, 'DeletedFlag') IS NOT NULL
+    SET @UTDel = N' AND DeletedFlag = 0';
+
+/* already there? */
+SELECT @UTWhere = STUFF((
+        SELECT N' OR ' + QUOTENAME(c.name) + N' LIKE ''%jib%'''
+        FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+        WHERE c.object_id = @UTObj AND ty.name IN ('varchar', 'nvarchar', 'char', 'nchar')
+          AND c.name NOT IN ('CreatedMethod', 'LastAmendedMethod')
+        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 4, N'');
+
+IF @UTWhere IS NOT NULL
+BEGIN
+    SET @UTSql = N'SELECT TOP (1) @id = ID FROM ' + @UnloadTypeTable + N' WHERE (' + @UTWhere + N')' + @UTDel + N' ORDER BY ID;';
+    EXEC sp_executesql @UTSql, N'@id int OUTPUT', @JibDevanTypeID OUTPUT;
+END;
+
+IF @JibDevanTypeID IS NULL
+BEGIN
+    DECLARE @UTIdentity bit = CASE WHEN COLUMNPROPERTY(@UTObj, 'ID', 'IsIdentity') = 1 THEN 1 ELSE 0 END;
+
+    SELECT @UTCols = STUFF((
+            SELECT N',' + QUOTENAME(c.name)
+            FROM sys.columns c
+            WHERE c.object_id = @UTObj AND c.is_computed = 0 AND NOT (c.name = 'ID' AND @UTIdentity = 1)
+            ORDER BY c.column_id
+            FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
+
+    SELECT @UTSel = STUFF((
+            SELECT N',' +
+                   CASE
+                     WHEN c.name = 'ID'                                         THEN N'(SELECT MAX(ID) + 1 FROM ' + @UnloadTypeTable + N')'
+                     WHEN c.name = 'SortOrder'                                  THEN N'(SELECT MAX(SortOrder) + 1 FROM ' + @UnloadTypeTable + N')'
+                     WHEN c.name IN ('CreatedDateTime', 'LastAmendedDateTime')  THEN N'@Now'
+                     WHEN c.name IN ('CreatedMethod', 'LastAmendedMethod')      THEN N'''manual'''
+                     WHEN ty.name IN ('varchar', 'nvarchar', 'char', 'nchar')
+                      AND (c.name LIKE '%Desc%' OR c.name LIKE '%Name%')       THEN N'LEFT(@JibDescription, ' + CAST(CASE WHEN c.max_length = -1 THEN 4000 WHEN ty.name LIKE 'n%' THEN c.max_length / 2 ELSE c.max_length END AS nvarchar(10)) + N')'
+                     WHEN ty.name IN ('varchar', 'nvarchar', 'char', 'nchar')
+                      AND (c.name LIKE '%Code%' OR c.name LIKE '%PublicID%')   THEN N'LEFT(@JibCode, ' + CAST(CASE WHEN c.max_length = -1 THEN 4000 WHEN ty.name LIKE 'n%' THEN c.max_length / 2 ELSE c.max_length END AS nvarchar(10)) + N')'
+                     ELSE QUOTENAME(c.name)
+                   END
+            FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+            WHERE c.object_id = @UTObj AND c.is_computed = 0 AND NOT (c.name = 'ID' AND @UTIdentity = 1)
+            ORDER BY c.column_id
+            FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
+
+    SET @UTSql = N'INSERT INTO ' + @UnloadTypeTable + N' (' + @UTCols + N') SELECT ' + @UTSel +
+                 N' FROM ' + @UnloadTypeTable + N' WHERE ID = @TemplateID; ' +
+                 CASE WHEN @UTIdentity = 1 THEN N'SET @id = SCOPE_IDENTITY();'
+                      ELSE N'SELECT @id = MAX(ID) FROM ' + @UnloadTypeTable + N';' END;
+
+    EXEC sp_executesql @UTSql,
+         N'@TemplateID int, @Now datetime, @JibDescription nvarchar(100), @JibCode nvarchar(20), @id int OUTPUT',
+         @UnloadTypeTemplateID, @Now, @JibDescription, @JibCode, @JibDevanTypeID OUTPUT;
+
+    IF @JibDevanTypeID IS NULL
+        THROW 50011, 'Jib unload type was not created (template unload type row not found?).', 1;
+
+    PRINT 'Created ContainerUnloadType ID ' + CAST(@JibDevanTypeID AS varchar(10)) + ' for the jib unload.';
+END
+ELSE
+    PRINT 'Reusing existing ContainerUnloadType ID ' + CAST(@JibDevanTypeID AS varchar(10)) + ' for the jib unload.';
+
+/* =====================================================================================
+   STEP 4 – DevanLookup
+   INGSOL (OwnerID 19) has 8 rows added 15/12 as a copy of Biopak's set, split by SKU
+   count (<= 30 and 999999). The card has no SKU limit and INGSOL has no *30SKU rate
+   codes, so a container with 30 SKUs or fewer would pick DEVAN20L30SKU and charge nothing.
+     4a  soft-delete INGSOL rows whose charge code isn't in the INGSOL rate collection
+     4b  if INGSOL has no live rows at all, copy FTA's rows for INGSOL's codes
+     4c  add the 20' jib row: copy of INGSOL's 20' loose row with the jib unload type
    ===================================================================================== */
 
 -- 4a
 UPDATE dl
    SET DeletedFlag = 1,
-       LastAmendedDateTime = @Now
+       LastAmendedDateTime = @Now,
+       LastAmendedMethod   = 'manual'
 FROM dbo.DevanLookup dl
 WHERE dl.OwnerID = @INGSOLOwnerID
   AND dl.DeletedFlag = 0
   AND dl.RateCollectionRateChargeCode NOT IN (SELECT RateChargeCode FROM dbo.RateCollection
                                               WHERE RateCollectionDefnID = @DefnID AND DeletedFlag = 0);
 
--- Column copy lists for 4b / 4c. The devan type column is the 6th column of the table;
--- its name is printed below so you can check it in the dry run.
-DECLARE @DevanTypeCol sysname =
-    (SELECT name FROM (SELECT name, ROW_NUMBER() OVER (ORDER BY column_id) AS rn
-                       FROM sys.columns WHERE object_id = OBJECT_ID('dbo.DevanLookup')) x
-     WHERE rn = 6);
-PRINT 'DevanLookup devan-type column taken as: [' + @DevanTypeCol + ']';
-
-DECLARE @DLCols nvarchar(max), @DLSel nvarchar(max), @DLSql nvarchar(max);
-
-SELECT @DLCols = STUFF((
-        SELECT N',' + QUOTENAME(c.name)
-        FROM sys.columns c
-        WHERE c.object_id = OBJECT_ID('dbo.DevanLookup') AND c.is_identity = 0 AND c.is_computed = 0
-        ORDER BY c.column_id
-        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
-
-SELECT @DLSel = STUFF((
-        SELECT N',' + CASE
-                        WHEN c.name = 'OwnerID'                      THEN N'@INGSOLOwnerID'
-                        WHEN c.name = 'RateCollectionRateChargeCode' THEN N'ISNULL(@CodeOverride, [RateCollectionRateChargeCode])'
-                        WHEN c.name = @DevanTypeCol                  THEN N'ISNULL(@TypeOverride, ' + QUOTENAME(c.name) + N')'
-                        WHEN c.name IN ('CreatedDateTime', 'LastAmendedDateTime') THEN N'@Now'
-                        WHEN c.name IN ('CreatedMethod', 'LastAmendedMethod')     THEN N'''manual'''
-                        ELSE QUOTENAME(c.name) END
-        FROM sys.columns c
-        WHERE c.object_id = OBJECT_ID('dbo.DevanLookup') AND c.is_identity = 0 AND c.is_computed = 0
-        ORDER BY c.column_id
-        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, N'');
-
-DECLARE @DLParams nvarchar(400) =
-    N'@INGSOLOwnerID int, @FTAOwnerID int, @DefnID int, @Now datetime, @CodeOverride varchar(50), @TypeOverride int';
-
 -- 4b
 IF NOT EXISTS (SELECT 1 FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID AND DeletedFlag = 0)
-BEGIN
-    SET @DLSql = N'INSERT INTO dbo.DevanLookup (' + @DLCols + N') SELECT ' + @DLSel +
-                 N' FROM dbo.DevanLookup WHERE OwnerID = @FTAOwnerID AND DeletedFlag = 0' +
-                 N' AND RateCollectionRateChargeCode IN (SELECT RateChargeCode FROM dbo.RateCollection' +
-                 N' WHERE RateCollectionDefnID = @DefnID AND DeletedFlag = 0);';
-    EXEC sp_executesql @DLSql, @DLParams,
-         @INGSOLOwnerID, @FTAOwnerID, @DefnID, @Now, NULL, NULL;
-END;
+    INSERT INTO dbo.DevanLookup
+          (CompanyID, OwnerID, SiteID, ContainerSizeID, ContainerUnloadTypeID, MaximumSKUCount,
+           RateCollectionRateChargeCode,
+           CreatedDateTime, CreatedMethod, CreatedUserID,
+           LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag)
+    SELECT CompanyID, @INGSOLOwnerID, SiteID, ContainerSizeID, ContainerUnloadTypeID, MaximumSKUCount,
+           RateCollectionRateChargeCode,
+           @Now, 'manual', CreatedUserID,
+           @Now, 'manual', LastAmendedUserID, 0
+    FROM dbo.DevanLookup
+    WHERE OwnerID = @FTAOwnerID AND DeletedFlag = 0
+      AND RateCollectionRateChargeCode IN (SELECT RateChargeCode FROM dbo.RateCollection
+                                           WHERE RateCollectionDefnID = @DefnID AND DeletedFlag = 0);
 
 -- 4c
-IF @JibDevanTypeID IS NULL
-    PRINT '*** STEP 4c SKIPPED: create the jib devan type, then set @JibDevanTypeID at the top ***';
-ELSE IF EXISTS (SELECT 1 FROM dbo.DevanLookup
-                WHERE OwnerID = @INGSOLOwnerID AND RateCollectionRateChargeCode = 'DEVAN20J999SKU' AND DeletedFlag = 0)
-    PRINT '*** STEP 4c SKIPPED: INGSOL already has a DEVAN20J999SKU row ***';
-ELSE
+IF NOT EXISTS (SELECT 1 FROM dbo.DevanLookup
+               WHERE OwnerID = @INGSOLOwnerID AND RateCollectionRateChargeCode = 'DEVAN20J999SKU' AND DeletedFlag = 0)
 BEGIN
-    SET @DLSql = N'INSERT INTO dbo.DevanLookup (' + @DLCols + N') SELECT TOP (1) ' + @DLSel +
-                 N' FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID AND DeletedFlag = 0' +
-                 N' AND RateCollectionRateChargeCode = ''DEVAN20L999SKU'' ORDER BY ID; SET @Rows = @@ROWCOUNT;';
-    DECLARE @Rows int = 0;
-    SET @DLParams = @DLParams + N', @Rows int OUTPUT';
-    EXEC sp_executesql @DLSql, @DLParams,
-         @INGSOLOwnerID, @FTAOwnerID, @DefnID, @Now, 'DEVAN20J999SKU', @JibDevanTypeID, @Rows OUTPUT;
+    INSERT INTO dbo.DevanLookup
+          (CompanyID, OwnerID, SiteID, ContainerSizeID, ContainerUnloadTypeID, MaximumSKUCount,
+           RateCollectionRateChargeCode,
+           CreatedDateTime, CreatedMethod, CreatedUserID,
+           LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag)
+    SELECT TOP (1) CompanyID, OwnerID, SiteID, ContainerSizeID, @JibDevanTypeID, MaximumSKUCount,
+           'DEVAN20J999SKU',
+           @Now, 'manual', CreatedUserID,
+           @Now, 'manual', LastAmendedUserID, 0
+    FROM dbo.DevanLookup
+    WHERE OwnerID = @INGSOLOwnerID AND DeletedFlag = 0
+      AND RateCollectionRateChargeCode = 'DEVAN20L999SKU'
+    ORDER BY ID;
 
-    IF @Rows = 0
+    IF @@ROWCOUNT = 0
         THROW 50007, 'Jib row not added: INGSOL has no live DEVAN20L999SKU DevanLookup row to copy.', 1;
 END;
+
+/* =====================================================================================
+   STEP 5 – Owner: INGSOL currently has CurrentRateCollectionDefnID = 0 and
+   NewRateCollectionDefnID = 0, i.e. no rates. Point both at INGSOL's collection (as FTA
+   has 2 / 2). Processing rules and fuel levy are NOT changed (see notes).
+   ===================================================================================== */
+SELECT 'Owner BEFORE' AS Info, ID, Name, CurrentRateCollectionDefnID, NewRateCollectionDefnID, DateOfChange,
+       CurrentProcessingRuleDefnID, NewProcessingRuleDefnID, FuelLevyDefnID, Active
+FROM dbo.Owner WHERE ID = @INGSOLOwnerID;
+
+UPDATE dbo.Owner
+   SET CurrentRateCollectionDefnID = @DefnID,
+       NewRateCollectionDefnID     = @DefnID,
+       LastAmendedDateTime         = @Now
+ WHERE ID = @INGSOLOwnerID
+   AND (ISNULL(CurrentRateCollectionDefnID, 0) <> @DefnID OR ISNULL(NewRateCollectionDefnID, 0) <> @DefnID);
 
 /* =====================================================================================
    RESULT – review this before committing
    ===================================================================================== */
 SELECT  m.CardLine,
-        rc.ID            AS RateCollectionID,
+        rc.ID             AS RateCollectionID,
         rc.RateChargeCode,
-        rc.RateFunctionID,
-        rf.PublicID      AS RateFunction,
+        rf.PublicID       AS RateFunction,
         rc.Description,
-        r.ID             AS RateCodeID,
+        m.RateCodeAction,
+        r.ID              AS RateCodeID,
+        r.RateCode        AS RateCodeName,
         r.Basic,
         r.IncludedUnits,
         r.ApplyFuelLevy,
+        tr.TableBreak,
+        tr.TableUnits,
         tr.TableCharge,
-        tr.TableBreak
+        (SELECT COUNT(*) FROM dbo.RateCollection x WHERE x.RateCodeID = r.ID AND x.DeletedFlag = 0) AS RateCollectionRowsUsingThisRateCode
 FROM @Map m
 JOIN dbo.RateCollection rc ON rc.ID = m.NewRCID
 JOIN dbo.RateFunction   rf ON rf.ID = rc.RateFunctionID
 JOIN dbo.RateCode       r  ON r.ID  = rc.RateCodeID
-LEFT JOIN dbo.TableRate tr ON tr.RateID = r.ID
+LEFT JOIN dbo.TableRate tr ON tr.RateID = r.ID AND tr.DeletedFlag = 0
 ORDER BY m.Seq;
 
--- DevanLookup for INGSOL, deleted rows included. Expect live rows: 20/40 Loose 999999,
--- 20/40 Pallet 999999 (+ 20 Jib if 4c ran), and the four *30SKU rows with DeletedFlag = 1.
-SELECT * FROM dbo.DevanLookup WHERE OwnerID = @INGSOLOwnerID ORDER BY DeletedFlag, ID;
+SET @UTSql = N'SELECT * FROM ' + @UnloadTypeTable + N' ORDER BY ID;';
+EXEC sp_executesql @UTSql;
+
+-- Expect live: 20/40 Loose 999999, 20/40 Pallet 999999, 20 Jib 999999.
+-- Expect DeletedFlag = 1: the four *30SKU rows.
+SELECT dl.*, ct.Info
+FROM dbo.DevanLookup dl
+CROSS APPLY (SELECT CASE WHEN dl.DeletedFlag = 1 THEN 'deleted by this script' ELSE '' END AS Info) ct
+WHERE dl.OwnerID = @INGSOLOwnerID
+ORDER BY dl.DeletedFlag, dl.ContainerSizeID, dl.ContainerUnloadTypeID;
+
+SELECT 'Owner AFTER' AS Info, ID, Name, CurrentRateCollectionDefnID, NewRateCollectionDefnID, DateOfChange,
+       CurrentProcessingRuleDefnID, NewProcessingRuleDefnID, FuelLevyDefnID, Active
+FROM dbo.Owner WHERE ID = @INGSOLOwnerID;
 
 /* =====================================================================================
    COMMIT SWITCH – leave 0 for a dry run
