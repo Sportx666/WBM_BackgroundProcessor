@@ -22,7 +22,7 @@ IF NOT EXISTS (SELECT 1 FROM dbo.RateCollectionDefn WHERE ID = @DefnID AND Publi
 IF EXISTS (SELECT 1 FROM dbo.RateCollection WHERE RateCollectionDefnID = @DefnID AND DeletedFlag = 0)
     THROW 50002, 'INGSOL already has RateCollection rows. Has this already been run?', 1;
 
-DECLARE @RC_CAPOUT_PAL int, @RC_CONLIFT int, @RC_CONNOTE_MAN int, @RC_DEVAN20J999SKU int, @RC_DEVAN20L999SKU int, @RC_DEVAN20P999SKU int, @RC_DEVAN40L999SKU int, @RC_DEVAN40P999SKU int, @RC_LABELOUT int, @RC_LOADIN_CTN int, @RC_LOADIN_PAL int, @RC_MAN_RECEIPT int, @RC_ORDER_EDI int, @RC_ORDER_MAN int, @RC_ORDER_PRIORITY int, @RC_PALHIRE_CHEPLOS int, @RC_PALHIRE_PLASTIC int, @RC_PAL_DELAY int, @RC_PAL_ISSUE int, @RC_PAL_PLAS_PURCH int, @RC_PUTAWAY_CTN int, @RC_RECEIPT_PRIORITY int, @RC_STG_PAL_120_120_180 int, @RC_STG_PAL_DG_120_120_180 int, @RC_STG_PAL_TC_120_120_180 int, @RC_STRAPOUT_PAL int, @RC_WRAPIN_PAL int;
+DECLARE @RC_CAPOUT_PAL int, @RC_CONLIFT int, @RC_CONNOTE_MAN int, @RC_DEVAN20J999SKU int, @RC_DEVAN20L999SKU int, @RC_DEVAN20P999SKU int, @RC_DEVAN40L999SKU int, @RC_DEVAN40P999SKU int, @RC_LABELOUT int, @RC_LOADIN_CTN int, @RC_LOADIN_PAL int, @RC_MAN_RECEIPT int, @RC_ORDER_EDI int, @RC_ORDER_MAN int, @RC_ORDER_PRIORITY int, @RC_PALHIRE_CHEPLOS int, @RC_PALHIRE_PLASTIC int, @RC_PAL_DELAY int, @RC_PAL_ISSUE int, @RC_PAL_PLAS_PURCH int, @RC_PUTAWAY_CTN int, @RC_RECEIPT_PRIORITY int, @RC_STG_PAL_120_120_180 int, @RC_STG_PAL_DG_120_180 int, @RC_STG_PAL_TC_120_180 int, @RC_STRAPOUT_PAL int, @RC_WRAPIN_PAL int;
 
 /* =====================================================================================
    1. RateCode / TableRate / RateCollection – one block per rate card line
@@ -161,24 +161,24 @@ INSERT INTO dbo.RateCollection (CompanyID, RateCollectionDefnID, RateChargeCode,
 VALUES (19, @DefnID, 'STG_PAL_120_120_180', 31, @RC_STG_PAL_120_120_180, 'Storage 1.2 x 1.2 x 1.8 Dry <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
 
 -- A56 Storage per pallet (TC)
---   STG_PAL_TC_120_120_180  $6.22 per unit (TableRate)
+--   STG_PAL_TC_120_180  $6.22 per unit (TableRate)
 INSERT INTO dbo.RateCode (RateCode, Description, RateType, MinimumCharge, Basic, IncludedUnits, NewMinimumCharge, NewBasic, NewIncludedUnits, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange, ApplyFuelLevy)
-VALUES ('STG_PAL_TC_120_120_180', 'Storage Temp Ctrl 1.2 x 1.2 x 1.8 <1000Kg', 2, 0.00, 0.00, 0, 0.00, 0.00, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL, 0);
-SET @RC_STG_PAL_TC_120_120_180 = SCOPE_IDENTITY();
+VALUES ('STG_PAL_TC_120_180', 'Storage TC 1.2 x 1.2 x 1.8 <1000Kg', 2, 0.00, 0.00, 0, 0.00, 0.00, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL, 0);
+SET @RC_STG_PAL_TC_120_180 = SCOPE_IDENTITY();
 INSERT INTO dbo.TableRate (RateID, TableBreak, TableUnits, TableCharge, NewTableCharge, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
-VALUES (@RC_STG_PAL_TC_120_120_180, 9999, 1, 6.22, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL);
+VALUES (@RC_STG_PAL_TC_120_180, 9999, 1, 6.22, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL);
 INSERT INTO dbo.RateCollection (CompanyID, RateCollectionDefnID, RateChargeCode, RateFunctionID, RateCodeID, Description, SecondarySort, NewRateCodeID, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
-VALUES (19, @DefnID, 'STG_PAL_TC_120_120_180', 31, @RC_STG_PAL_TC_120_120_180, 'Storage Temp Ctrl 1.2 x 1.2 x 1.8 <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
+VALUES (19, @DefnID, 'STG_PAL_TC_120_180', 31, @RC_STG_PAL_TC_120_180, 'Storage TC 1.2 x 1.2 x 1.8 <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
 
 -- A78 Storage per pallet (DG)
---   STG_PAL_DG_120_120_180  $5.65 per unit (TableRate)
+--   STG_PAL_DG_120_180  $5.65 per unit (TableRate)
 INSERT INTO dbo.RateCode (RateCode, Description, RateType, MinimumCharge, Basic, IncludedUnits, NewMinimumCharge, NewBasic, NewIncludedUnits, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange, ApplyFuelLevy)
-VALUES ('STG_PAL_DG_120_120_180', 'Storage DG 1.2 x 1.2 x 1.8 <1000Kg', 2, 0.00, 0.00, 0, 0.00, 0.00, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL, 0);
-SET @RC_STG_PAL_DG_120_120_180 = SCOPE_IDENTITY();
+VALUES ('STG_PAL_DG_120_180', 'Storage DG 1.2 x 1.2 x 1.8 <1000Kg', 2, 0.00, 0.00, 0, 0.00, 0.00, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL, 0);
+SET @RC_STG_PAL_DG_120_180 = SCOPE_IDENTITY();
 INSERT INTO dbo.TableRate (RateID, TableBreak, TableUnits, TableCharge, NewTableCharge, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
-VALUES (@RC_STG_PAL_DG_120_120_180, 9999, 1, 5.65, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL);
+VALUES (@RC_STG_PAL_DG_120_180, 9999, 1, 5.65, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL);
 INSERT INTO dbo.RateCollection (CompanyID, RateCollectionDefnID, RateChargeCode, RateFunctionID, RateCodeID, Description, SecondarySort, NewRateCodeID, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
-VALUES (19, @DefnID, 'STG_PAL_DG_120_120_180', 31, @RC_STG_PAL_DG_120_120_180, 'Storage DG 1.2 x 1.2 x 1.8 <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
+VALUES (19, @DefnID, 'STG_PAL_DG_120_180', 31, @RC_STG_PAL_DG_120_180, 'Storage DG 1.2 x 1.2 x 1.8 <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
 
 -- A80 Pallet hire
 --   PALHIRE_CHEPLOS  $1.23 per unit (TableRate)

@@ -120,9 +120,10 @@ VALUES
  ( 56, 48, 'PAL_ISSUE',            'Pallet Issue',                           NULL, NULL     , 1.82    , 'A48 Pallet issue fee'),
  ( 55, 47, 'CONLIFT',              'Container Lift',                         NULL, NULL     , 50.71   , 'A49 Container lift charge (+ fuel levy)'),
 -- ---------------- STORAGE (TemplateRateCodeID 50 = FTA STG_PAL_120_120_180) --------------------------------
+ -- RateCode.RateCode is varchar(20): charge codes here must be 20 characters or fewer.
  ( 57, 50, 'STG_PAL_120_120_180',  'Storage 1.2 x 1.2 x 1.8 Dry <1000Kg',    NULL, NULL     , 4.59    , 'A53 Storage per pallet (dry)'),
- ( 58, 50, 'STG_PAL_TC_120_120_180','Storage Temp Ctrl 1.2 x 1.2 x 1.8 <1000Kg', NULL, NULL , 6.22    , 'A56 Storage per pallet (TC)'),
- ( 57, 50, 'STG_PAL_DG_120_120_180','Storage DG 1.2 x 1.2 x 1.8 <1000Kg',    NULL, NULL     , 5.65    , 'A78 Storage per pallet (DG)'),
+ ( 58, 50, 'STG_PAL_TC_120_180',   'Storage TC 1.2 x 1.2 x 1.8 <1000Kg',     NULL, NULL     , 6.22    , 'A56 Storage per pallet (TC)'),
+ ( 57, 50, 'STG_PAL_DG_120_180',   'Storage DG 1.2 x 1.2 x 1.8 <1000Kg',     NULL, NULL     , 5.65    , 'A78 Storage per pallet (DG)'),
  ( 60, 52, 'PALHIRE_CHEPLOS',      'Pallet Hire Chep/Loscam',                NULL, NULL     , 1.23    , 'A80 Pallet hire'),
  ( 90, 71, 'PALHIRE_PLASTIC',      'Pallet Hire Plastic',                    NULL, NULL     , 3.42    , 'A81 Pallet hire (plastic)'),
 -- ---------------- ORDER FULFILMENT --------------------------------------------------------------------------

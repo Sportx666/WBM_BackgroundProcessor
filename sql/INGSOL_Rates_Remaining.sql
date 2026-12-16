@@ -1,3 +1,5 @@
+SET XACT_ABORT ON;   -- any error stops the script and rolls everything back
+
 USE [WarehouseBillingModule];
 
 BEGIN TRANSACTION;
@@ -119,27 +121,27 @@ VALUES (@RateCodeID, 9999, 1, 4.59, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, 
 INSERT INTO dbo.RateCollection (CompanyID, RateCollectionDefnID, RateChargeCode, RateFunctionID, RateCodeID, Description, SecondarySort, NewRateCodeID, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
 VALUES (19, @DefnID, 'STG_PAL_120_120_180', 31, @RateCodeID, 'Storage 1.2 x 1.2 x 1.8 Dry <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
 
--- 16. Storage per pallet (TC): STG_PAL_TC_120_120_180, $6.22 per unit (TableRate)
+-- 16. Storage per pallet (TC): STG_PAL_TC_120_180, $6.22 per unit (TableRate)
 INSERT INTO dbo.RateCode (RateCode, Description, RateType, MinimumCharge, Basic, IncludedUnits, NewMinimumCharge, NewBasic, NewIncludedUnits, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange, ApplyFuelLevy)
-VALUES ('STG_PAL_TC_120_120_180', 'Storage Temp Ctrl 1.2 x 1.2 x 1.8 <1000Kg', 2, 0.00, 0.00, 0, 0.00, 0.00, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL, 0);
+VALUES ('STG_PAL_TC_120_180', 'Storage TC 1.2 x 1.2 x 1.8 <1000Kg', 2, 0.00, 0.00, 0, 0.00, 0.00, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL, 0);
 SET @RateCodeID = SCOPE_IDENTITY();
 
 INSERT INTO dbo.TableRate (RateID, TableBreak, TableUnits, TableCharge, NewTableCharge, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
 VALUES (@RateCodeID, 9999, 1, 6.22, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL);
 
 INSERT INTO dbo.RateCollection (CompanyID, RateCollectionDefnID, RateChargeCode, RateFunctionID, RateCodeID, Description, SecondarySort, NewRateCodeID, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
-VALUES (19, @DefnID, 'STG_PAL_TC_120_120_180', 31, @RateCodeID, 'Storage Temp Ctrl 1.2 x 1.2 x 1.8 <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
+VALUES (19, @DefnID, 'STG_PAL_TC_120_180', 31, @RateCodeID, 'Storage TC 1.2 x 1.2 x 1.8 <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
 
--- 17. Storage per pallet (DG): STG_PAL_DG_120_120_180, $5.65 per unit (TableRate)
+-- 17. Storage per pallet (DG): STG_PAL_DG_120_180, $5.65 per unit (TableRate)
 INSERT INTO dbo.RateCode (RateCode, Description, RateType, MinimumCharge, Basic, IncludedUnits, NewMinimumCharge, NewBasic, NewIncludedUnits, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange, ApplyFuelLevy)
-VALUES ('STG_PAL_DG_120_120_180', 'Storage DG 1.2 x 1.2 x 1.8 <1000Kg', 2, 0.00, 0.00, 0, 0.00, 0.00, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL, 0);
+VALUES ('STG_PAL_DG_120_180', 'Storage DG 1.2 x 1.2 x 1.8 <1000Kg', 2, 0.00, 0.00, 0, 0.00, 0.00, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL, 0);
 SET @RateCodeID = SCOPE_IDENTITY();
 
 INSERT INTO dbo.TableRate (RateID, TableBreak, TableUnits, TableCharge, NewTableCharge, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
 VALUES (@RateCodeID, 9999, 1, 5.65, 0, @Now, 'manual', 0, @Now, 'manual', 0, 0, NULL);
 
 INSERT INTO dbo.RateCollection (CompanyID, RateCollectionDefnID, RateChargeCode, RateFunctionID, RateCodeID, Description, SecondarySort, NewRateCodeID, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange)
-VALUES (19, @DefnID, 'STG_PAL_DG_120_120_180', 31, @RateCodeID, 'Storage DG 1.2 x 1.2 x 1.8 <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
+VALUES (19, @DefnID, 'STG_PAL_DG_120_180', 31, @RateCodeID, 'Storage DG 1.2 x 1.2 x 1.8 <1000Kg', 1, 0, @Now, 'manual', 1, @Now, 'manual', 1, 0, NULL);
 
 -- 18. Pallet hire: PALHIRE_CHEPLOS, $1.23 per unit (TableRate)
 INSERT INTO dbo.RateCode (RateCode, Description, RateType, MinimumCharge, Basic, IncludedUnits, NewMinimumCharge, NewBasic, NewIncludedUnits, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag, DateOfChange, ApplyFuelLevy)
