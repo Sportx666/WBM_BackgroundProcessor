@@ -34,6 +34,10 @@ IF EXISTS (SELECT 1 FROM dbo.ContainerUnLoadType WHERE PublicID = 'J' AND Delete
 /* -------------------------------------------------------------------------------------
    1. Jib unload type  (1 = P Palletised, 2 = L Loose, 3 = C Oil Drums)
       IsLoose = 1: bulk bags come in loose, not on pallets.
+      PublicID must equal the UNLOAD_TYPE Paperless records for a jib unload.
+      ReceiptDataHolder.SetConUnLoadType currently turns A,D-K,M,S (J included) into "L"
+      before the lookup, so the code needs changing too, or a jib container is charged
+      as 20' loose ($445.12).
    ------------------------------------------------------------------------------------- */
 IF COLUMNPROPERTY(OBJECT_ID('dbo.ContainerUnLoadType'), 'ID', 'IsIdentity') = 1
 BEGIN
@@ -92,10 +96,11 @@ VALUES
 
 /* OPTIONAL – strapping and capping on EVERY outbound pallet, as FTA does. The rate card
    has "Outwards pallet strapping/capping: N/A" and lists $6.70 / $1.13 under Value Added
-   Services (on request), so they're left out. Uncomment only if that changes:
+   Services (on request), so they're left out. Uncomment only if that changes.
+   Strapping has no processing step: OrderDataHolder has no case 34 (FTA's row 58 does
+   nothing). Strapping is only charged through the STRAP_OUT_EXTRA custom option.
 INSERT INTO dbo.ProcessingRule (CompanyID, SiteID, ProcessingRuleDefnID, ProcessCategoryID, ProcessID, SortOrder, RateFunctionID, CreatedDateTime, CreatedMethod, CreatedUserID, LastAmendedDateTime, LastAmendedMethod, LastAmendedUserID, DeletedFlag)
 VALUES
- (19, 1, @ProcDefnID, 3, 34, 38, 51, @Now, 'manual', 0, @Now, 'manual', 0, 0),  -- FTA 58  Strap out       -> STRAPOUT_PAL $6.70
  (19, 1, @ProcDefnID, 3, 35, 39, 52, @Now, 'manual', 0, @Now, 'manual', 0, 0);  -- FTA 59  Cap out         -> CAPOUT_PAL $1.13
 */
 
