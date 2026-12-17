@@ -7,7 +7,7 @@
        in and out, strapping on every pallet out, and plastic pallet issue. INGSOL's card
        has inwards/outwards strapping and capping as N/A and no liners.
      - Both have steps INGSOL has no rate for (returns, heavy lift, invoice enclosed,
-       handle out, order minimum). Those would find no INGSOL rate and charge nothing,
+       handle out, order minimum). Those would find no INGSOL rate and add a "Not Found" line,
        so they're left out rather than kept as dead steps.
    The INGSOL rules are copies of FTA's rows (same ProcessID, SortOrder, RateFunctionID)
    for only the steps INGSOL has rates for.
