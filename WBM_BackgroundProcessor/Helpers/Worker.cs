@@ -29,6 +29,8 @@ namespace WBM_BackgroundProcessor.Helpers
             WBM_BackgroundProcessor.Polling.PaperlessPolling.receiptIntegrityCheck.Poll poll_receiptIntegrityCheck = new WBM_BackgroundProcessor.Polling.PaperlessPolling.receiptIntegrityCheck.Poll(db_Paperless);
             WBM_BackgroundProcessor.Polling.PaperlessPolling.orderIntegrityCheck.Poll poll_orderIntegrityCheck = new WBM_BackgroundProcessor.Polling.PaperlessPolling.orderIntegrityCheck.Poll(db_Paperless);
 
+            WBM_BackgroundProcessor.Polling.stockOnHandFile.Poll poll_stockOnHandFile = new WBM_BackgroundProcessor.Polling.stockOnHandFile.Poll();
+
             WBM_BackgroundProcessor.Polling.PaperlessPolling.pwServicerCheck pwSCheck = new pwServicerCheck();
             while (!stoppingToken.IsCancellationRequested)
             {
@@ -68,6 +70,8 @@ namespace WBM_BackgroundProcessor.Helpers
                 //await poll_receipt.PollTriggerTable(receipt.Poll.ReceiptEnum.TriggerRows);
                 //await poll_receiptIntegrityCheck.PollTriggerTable();
                 //await poll_orderIntegrityCheck.PollTriggerTable();
+                // Off until the storage rate is worked out: the import still saves placeholder rates (RateCodeID 1)
+                //poll_stockOnHandFile.PollFolder();
 
                 //WBM_BackgroundProcessor.Polling.PaperlessPolling.pwServicerCheck pwSCheck = new pwServicerCheck();
                 await Task.Delay(5 * 60 * 1000, stoppingToken);

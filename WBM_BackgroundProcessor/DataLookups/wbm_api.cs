@@ -169,7 +169,15 @@ namespace WBM_BackgroundProcessor.DataLookups
 
                     foreach (Owner.dbRow dbrow in owners)
                     {
-                        OwnerSourceToID.Add(dbrow.SourceOwnerID, dbrow.ID);
+                        // Inactive owners are kept so callers can tell "inactive" from "not found".
+                        // If a code is used twice, an active owner wins over an inactive one, otherwise the first is kept
+                        if (OwnerSourceToID.TryGetValue(dbrow.SourceOwnerID, out int ExistingOwnerID)
+                            && (!dbrow.Active || ListActiveOwnerID.Contains(ExistingOwnerID)))
+                        {
+                            logger.Warn("Duplicate SourceOwnerID found in OwnerSearch: " + dbrow.SourceOwnerID + ", skipping OwnerID " + dbrow.ID);
+                            continue;
+                        }
+                        OwnerSourceToID[dbrow.SourceOwnerID] = dbrow.ID;
                         if (dbrow.Active)
                         {
                             ListActiveOwnerID.Add(dbrow.ID);
