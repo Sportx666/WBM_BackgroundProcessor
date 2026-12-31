@@ -11,6 +11,7 @@ using WBM_BackgroundProcessor.Models.Excel;
 using WBM_BackgroundProcessor.Polling;
 using WBM_BackgroundProcessor.Polling.PaperlessPolling;
 using wbm_common.DataObjects;
+using wbm_common.NonDatabaseObjects;
 
 namespace WBM_BackgroundProcessor.Polling
 {
@@ -20,6 +21,7 @@ namespace WBM_BackgroundProcessor.Polling
     //   Left out without failing the file: rows with no bin location (not stock on hand), rows of owners that exist
     //   in WBM but are inactive, and rows already saved for this site and date (the file was dropped in again).
     //   Saved with ID 0 and a warning: zones and pallet types blank or not in WBM.
+    //   Saved with the $0 NORATE rate and a warning: pallets with no storage rate. StorageDataHolder works the rate out from StorageLookup.
     //   Anything else (owner, bin or product not in WBM, bad quantity, use-by date or pallet value) fails the file.
     // Folders, all inside the import folder (StockOnHandImport:Folder, eg C:\WBM\StockOnHand, where the CSVs are dropped):
     //   Processed\ : every valid row saved
@@ -64,12 +66,20 @@ namespace WBM_BackgroundProcessor.Polling
 
             List<StockOnHand.dbRow> ListSaveRow = null;
 
+            // For the storage rates, see StorageDataHolder
+            List<Location.dbRow> CurrentListLocation = null;
+            List<StorageLookup.dbRow> CurrentListStorageLookup = null;
+            List<StorageRateCodeFrom.dbRow> ListStorageRateCodeFrom = null;
+            List<PalletStorageType.dbRow> ListPalletStorageType = null;
+            List<RateCode.dbRow> ListNoRateCode = null;
+
             // Counts for the summary
             int EmptyBinCount = 0;
             int OwnerCount = 0;
             List<string> SkippedOwners = null;
             int UnmatchedZoneLines = 0;
             int UnmatchedPalletTypeLines = 0;
+            int NoStorageRateCount = 0;
             int AlreadySavedCount = 0;
             int SavedCount = 0;
 
@@ -175,6 +185,7 @@ namespace WBM_BackgroundProcessor.Polling
                 SkippedOwners = new List<string>();
                 UnmatchedZoneLines = 0;
                 UnmatchedPalletTypeLines = 0;
+                NoStorageRateCount = 0;
                 AlreadySavedCount = 0;
                 SavedCount = 0;
             }
@@ -187,7 +198,7 @@ namespace WBM_BackgroundProcessor.Polling
                 ResetFileState();
                 LogInfo("started");
 
-                if (ReadFileName() && ReadCsv(filePath) && ReadLocationsFromAPI() && ReadZonesFromAPI() && ReadPalletTypesFromAPI() && ReadExistingStockOnHandFromAPI())
+                if (ReadFileName() && ReadCsv(filePath) && ReadLocationsFromAPI() && ReadZonesFromAPI() && ReadPalletTypesFromAPI() && ReadStorageSetupFromAPI() && ReadExistingStockOnHandFromAPI())
                 {
                     // The file holds several owners, each owner's rows are checked separately then all are saved together, only if every row is valid.
                     // Every owner is checked even after a problem is found, so one run lists every problem; only an API failure stops early
@@ -322,7 +333,7 @@ namespace WBM_BackgroundProcessor.Polling
                     return false;
 
                 BuildRows(OwnerCode, OwnerRows);
-                return true;
+                return ApplyStorageRates(OwnerCode);
             }
 
             private void BuildRows(string OwnerCode, List<StockOnHandCsvRow> OwnerRows)
@@ -462,6 +473,37 @@ namespace WBM_BackgroundProcessor.Polling
                 LogInfo(Owner + OwnerRows.Count() + " CSV rows -> " + OwnerRowsBuilt + " rows to save");
             }
 
+            // Puts a storage rate on the current owner's rows. Returns false only when the API failed
+            private bool ApplyStorageRates(string OwnerCode)
+            {
+                List<StockOnHand.dbRow> OwnerSaveRows = ListSaveRow.Where(x => x.OwnerID == CurrentOwnerID).ToList();
+                if (OwnerSaveRows.Count() == 0)
+                    return true;
+
+                StorageDataHolder Sdh = new StorageDataHolder(CurrentCompanyID, CurrentSiteID, CurrentOwnerID);
+                Sdh.Owner_Row = wbm_api.GetOwner_dbRow(CurrentOwnerID);
+                Sdh.ListStorageLookup = CurrentListStorageLookup;
+                Sdh.ListStorageRateCodeFrom = ListStorageRateCodeFrom;
+                Sdh.ListLocation = CurrentListLocation;
+                Sdh.ListPalletStorageType = ListPalletStorageType;
+                Sdh.ListRateCode = ListNoRateCode;
+
+                if (!ReadListFromAPI(new RateCollection.Search
+                {
+                    SearchMode = RateCollection.Search.SearchModeType.SingleRateCollectionDefnID,
+                    ListRateCollectionDefnID = new List<int> { StorageDataHolder.GetRateCollectionDefnID(Sdh.Owner_Row, CurrentStockOnHandDate) }
+                }, "RateCollectionSearch", out List<RateCollection.dbRow> ListRateCollection))
+                    return false;
+                Sdh.ListRateCollection = ListRateCollection;
+
+                Sdh.ApplyRates(OwnerSaveRows);
+
+                NoStorageRateCount += Sdh.ListException.Count(x => x.HoldsCharge);
+                foreach (IGrouping<string, StorageDataHolder.StorageException> Problem in Sdh.ListException.GroupBy(x => x.Problem))
+                    LogList(LogLevel.Warn, "owner " + OwnerCode + ": " + Problem.Key + ", " + Problem.Count() + " pallets", Problem.Select(x => ShowValue(x.PalletNumber)).ToList());
+                return true;
+            }
+
             // Empty values would read as nothing in a list, so they are shown as (blank)
             private static string ShowValue(string Value)
             {
@@ -499,9 +541,6 @@ namespace WBM_BackgroundProcessor.Polling
                 dbRow.LocationID = LocationID;
                 dbRow.StockID = StockID;
                 dbRow.Quantity = Quantity;
-                // TODO: work out the storage rate code for each row; 1 is a placeholder until the rules are agreed
-                dbRow.RateCodeID = 1;
-                dbRow.StorageRateCodeFromID = 1;
                 dbRow.CreatedMethod = "WBM_SOH_CSV";
                 dbRow.CreatedUserID = GS.selfUserID;
                 dbRow.CreatedDateTime = now;
@@ -545,6 +584,7 @@ namespace WBM_BackgroundProcessor.Polling
                     .Append(" | CSV rows ").Append(ListCsvRow.Count() + EmptyBinCount).Append(", no bin ").Append(EmptyBinCount)
                     .Append(" | owners ").Append(OwnerCount).Append(SkippedOwners.Count() > 0 ? " (skipped " + string.Join(", ", SkippedOwners) + ")" : "")
                     .Append(" | CSV rows with zone not in WBM (saved as 0) ").Append(UnmatchedZoneLines).Append(", pallet type not in WBM (saved as 0) ").Append(UnmatchedPalletTypeLines)
+                    .Append(" | pallets with no storage rate ").Append(NoStorageRateCount)
                     .Append(" | rows already saved ").Append(AlreadySavedCount).Append(", rows saved ").Append(SavedCount);
 
                 if (Result == "Processed")
@@ -604,6 +644,7 @@ namespace WBM_BackgroundProcessor.Polling
                 try
                 {
                     List<Location.dbRow> ListLocation = JsonConvert.DeserializeObject<List<Location.dbRow>>(response);
+                    CurrentListLocation = ListLocation;
                     // The API also returns SiteID 0 (all sites) locations; prefer the file's own site
                     CurrentLocations = ListLocation.Where(x => !x.DeletedFlag && !string.IsNullOrEmpty(x.PublicLocationID))
                         .GroupBy(x => x.PublicLocationID).ToDictionary(x => x.Key, x => x.OrderByDescending(y => y.SiteID == CurrentSiteID).First().ID);
@@ -675,6 +716,47 @@ namespace WBM_BackgroundProcessor.Polling
                 }
                 LogInfo("loaded " + CurrentPalletTypes.Count() + " pallet types for site " + CurrentSite);
                 return true;
+            }
+
+            private bool ReadStorageSetupFromAPI()
+            {
+                if (!ReadListFromAPI(new StorageLookup.Search { ListSiteID = new List<int> { CurrentSiteID } }, "StorageLookupSearch", out CurrentListStorageLookup)
+                    || !ReadListFromAPI(new StorageRateCodeFrom.Search { SearchMode = StorageRateCodeFrom.Search.SearchModeType.AllRecords }, "StorageRateCodeFromSearch", out ListStorageRateCodeFrom)
+                    || !ReadListFromAPI(new PalletStorageType.Search { SearchMode = PalletStorageType.Search.SearchModeType.AllRecords }, "PalletStorageTypeSearch", out ListPalletStorageType)
+                    || !ReadListFromAPI(new RateCode.Search { RateCode = StorageDataHolder.NoRate }, "RateCodeSearch", out ListNoRateCode))
+                    return false;
+
+                List<string> Missing = new StorageDataHolder(CurrentCompanyID, CurrentSiteID, 0) { ListStorageRateCodeFrom = ListStorageRateCodeFrom, ListRateCode = ListNoRateCode }.MissingSetup();
+                if (Missing.Count() > 0)
+                {
+                    FailList("storage rates are not set up in WBM, run sql/StorageLookup.sql from WBM_Common", Missing);
+                    return false;
+                }
+                LogInfo("loaded " + CurrentListStorageLookup.Count() + " storage rate lines for site " + CurrentSite);
+                return true;
+            }
+
+            // Any failure is recorded in FileErrors
+            private bool ReadListFromAPI<T>(object Search, string EndPoint, out List<T> ListResult)
+            {
+                ListResult = null;
+                response = CAPI.FetchFromAPIWithKeyID(JsonConvert.SerializeObject(Search), EndPoint);
+                if (response == null)
+                {
+                    Fail(EndPoint + " failed, see the CommonAPI error in the main log");
+                    return false;
+                }
+                try
+                {
+                    ListResult = JsonConvert.DeserializeObject<List<T>>(response) ?? new List<T>();
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    logger.Error(LogPrefix + EndPoint + " " + ex);
+                    Fail(EndPoint + " response could not be read: " + ex.Message);
+                    return false;
+                }
             }
 
             private bool ReadStockFromAPI(string OwnerCode, List<StockOnHandCsvRow> OwnerRows)

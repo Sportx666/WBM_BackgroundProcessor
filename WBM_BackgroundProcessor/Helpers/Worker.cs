@@ -70,7 +70,7 @@ namespace WBM_BackgroundProcessor.Helpers
                 //await poll_receipt.PollTriggerTable(receipt.Poll.ReceiptEnum.TriggerRows);
                 //await poll_receiptIntegrityCheck.PollTriggerTable();
                 //await poll_orderIntegrityCheck.PollTriggerTable();
-                // Off until the storage rate is worked out: the import still saves placeholder rates (RateCodeID 1)
+                // Off until the API has StorageLookupSearch and sql/StorageLookup.sql (WBM_Common) has been run
                 //poll_stockOnHandFile.PollFolder();
 
                 //WBM_BackgroundProcessor.Polling.PaperlessPolling.pwServicerCheck pwSCheck = new pwServicerCheck();

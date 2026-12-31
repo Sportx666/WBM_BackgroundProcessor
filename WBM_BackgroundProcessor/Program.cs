@@ -7,6 +7,7 @@ using WBM_BackgroundProcessor.WBM_DB;
 
 IConfiguration config = new ConfigurationBuilder()
     .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true)
+    .AddEnvironmentVariables() // holds what must not be in appsettings.json, eg WBMApi__Password
     .Build();
 
 paperlessdbcontext.ConnectionString = config.GetConnectionString("paperlessdbConnection");
@@ -19,6 +20,8 @@ PaperlessDatabase db_Paperless = new PaperlessDatabase(pp_dbc);
 //WBM_BackgroundProcessor.Polling.PaperlessPolling.stock.Poll poll_stock = new WBM_BackgroundProcessor.Polling.PaperlessPolling.stock.Poll(db_Paperless);
 //WBM_BackgroundProcessor.Polling.PaperlessPolling.order.Poll poll_order = new WBM_BackgroundProcessor.Polling.PaperlessPolling.order.Poll(db_Paperless);
 //WBM_BackgroundProcessor.Polling.PaperlessPolling.receipt.Poll poll_receipt = new WBM_BackgroundProcessor.Polling.PaperlessPolling.receipt.Poll(db_Paperless);
+WBM_BackgroundProcessor.Polling.PaperlessPolling.CommonAPI.Username = config["WBMApi:Username"] ?? "";
+WBM_BackgroundProcessor.Polling.PaperlessPolling.CommonAPI.Password = config["WBMApi:Password"] ?? "";
 WBM_BackgroundProcessor.Polling.stockOnHandFile.Poll.ImportFolder = config["StockOnHandImport:Folder"] ?? "";
 WBMdbcontext.ConnectionString = config.GetConnectionString("wbmdbConnection");
 WBMdbcontext wbmp_dbc = new WBMdbcontext();

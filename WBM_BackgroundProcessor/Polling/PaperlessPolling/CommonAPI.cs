@@ -9,7 +9,19 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 {
     public class CommonAPI
     {
+        // Set in Program.cs. The password is kept out of the code and appsettings.json: it is the WBMApi__Password environment variable
+        public static string Username = "";
+        public static string Password = "";
+
         public CommonAPI() { }
+
+        private static Authenticate NewLogin()
+        {
+            if (string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password))
+                throw new InvalidOperationException("No API login: set WBMApi:Username in appsettings.json and the WBMApi__Password environment variable");
+            return new Authenticate { Username = Username, Password = Password, CallReference = "" };
+        }
+
         private AuthenticationResponse AuthResponse;
         private static Logger logger = LogManager.Setup().LoadConfigurationFromAppSettings().GetCurrentClassLogger();
         public string FetchFromAPIWithKeyID(string jsonStringSearch, string endpoint)
@@ -23,12 +35,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     if (AuthResponse == null || AuthResponse.TokenExpiry.AddMinutes(-2) < DateTime.Now)
                     {
                         string url = "https://localhost:7116/api/debugauthenticate";
-                        string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new Authenticate
-                        {
-                            Username = "test_access",
-                            Password = "8nine",
-                            CallReference = ""
-                        });
+                        string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(NewLogin());
                         client.Headers.Add(HttpRequestHeader.ContentType, "application/json");
                         client.Encoding = Encoding.UTF8;
                         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
@@ -77,12 +84,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     if (AuthResponse == null || AuthResponse.TokenExpiry.AddMinutes(-2) < DateTime.Now)
                     {
                         string url = "https://127.0.0.1:7116/api/debugauthenticate";
-                        string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new Authenticate
-                        {
-                            Username = "test_access",
-                            Password = "8nine",
-                            CallReference = ""
-                        });
+                        string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(NewLogin());
                         client.Headers.Add(HttpRequestHeader.ContentType, "application/json");
                         client.Encoding = Encoding.UTF8;
                         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
