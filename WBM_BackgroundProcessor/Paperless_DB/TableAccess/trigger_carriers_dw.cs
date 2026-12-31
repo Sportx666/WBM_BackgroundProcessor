@@ -1,5 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
-using WBM_BackgroundProcessor.Models;
+using WBM_BackgroundProcessor.Models;using wbm_common.NonDatabaseObjects;
 using WBM_BackgroundProcessor.Models.Paperless_DB;
 
 namespace WBM_BackgroundProcessor.Paperless_DB
@@ -10,7 +10,7 @@ namespace WBM_BackgroundProcessor.Paperless_DB
         {
             try
             {
-                List<TRIGGER_CARRIERS_DW> trigger_carriers = _dbContext.TRIGGER_CARRIERS_DW.AsNoTracking().ToList();
+                List<TRIGGER_CARRIERS_DW> trigger_carriers = _dbContext.TRIGGER_CARRIERS_DW.Where(x => !x.KEYID.Contains("partial")).AsNoTracking().ToList();
 
                 if (trigger_carriers == null)
                     return Result.Success<List<TRIGGER_CARRIERS_DW>>(new List<TRIGGER_CARRIERS_DW>());

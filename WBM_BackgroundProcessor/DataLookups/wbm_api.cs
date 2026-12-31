@@ -20,6 +20,10 @@ namespace WBM_BackgroundProcessor.DataLookups
         {
         }
 
+        public static Dictionary<int, List<FuelLevyRate.dbRow>> FuelLevyRateDict = new Dictionary<int, List<FuelLevyRate.dbRow>>();
+        public static List<int> FuelLevyDefnIDs = new List<int>();
+        public static Dictionary<int, int> OwnerToFuelLevyDefn = new Dictionary<int, int>();
+        public static Dictionary<string, (int, int)> StockTypeDict = new Dictionary<string, (int, int)>();
         public static List<int> ListActiveSiteID = new List<int>();
         public static List<int> ListActiveOwnerID = new List<int>();
         public static Dictionary<string, (int, int)> SiteNameToNumberCompany = new Dictionary<string, (int, int)>();
@@ -29,6 +33,47 @@ namespace WBM_BackgroundProcessor.DataLookups
         private static Logger logger = LogManager.Setup().LoadConfigurationFromAppSettings().GetCurrentClassLogger();
 
         private static Dictionary<int, Owner.dbRow> DictOwner = new Dictionary<int, Owner.dbRow>();
+
+        #region StockType
+        public static (int, int) getStockPackageType(string publicID)
+        {
+            if (StockTypeDict.Count() == 0)
+                getStockTypes();
+            if (!StockTypeDict.TryGetValue(publicID, out (int, int) packagetypeAndID))
+                return (0, 0);
+            return packagetypeAndID;
+        }
+
+        private static bool getStockTypes()
+        {
+            string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new wbm_common.DataObjects.StockType.Search
+            {
+                SearchMode = wbm_common.DataObjects.StockType.Search.SearchModeType.AllRecords
+            });
+            string response = CAPI.FetchFromAPIWithKeyID(jsonString, "StockTypeSearch");
+            if (response == null)
+            {
+                logger.Error("wbm_api ReadFromAPI StockTypeSearch return nothing");
+                return false;
+            }
+            else
+            {
+                try
+                {
+                    List<StockType.dbRow> stockTypes = JsonConvert.DeserializeObject<List<StockType.dbRow>>(response);
+                    StockTypeDict = new Dictionary<string, (int, int)>();
+                    foreach (StockType.dbRow st in stockTypes)
+                        StockTypeDict.Add(st.PublicID, (st.StockPackageTypeID, st.ID));
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    logger.Error("wbm_api ReadFromAPI StockTypeSearch: " + ex);
+                    return false;
+                }
+            }
+        }
+        #endregion
 
         #region Site
         public static Boolean IsSiteActive(int SiteID)
@@ -119,6 +164,8 @@ namespace WBM_BackgroundProcessor.DataLookups
                     ListActiveOwnerID = new List<int>();
                     OwnerSourceToID = new Dictionary<string, int>();
                     DictOwner = new Dictionary<int, Owner.dbRow>();
+                    FuelLevyDefnIDs = new List<int>();
+                    OwnerToFuelLevyDefn = new Dictionary<int, int>();
 
                     foreach (Owner.dbRow dbrow in owners)
                     {
@@ -127,8 +174,9 @@ namespace WBM_BackgroundProcessor.DataLookups
                         {
                             ListActiveOwnerID.Add(dbrow.ID);
                             DictOwner.Add(dbrow.ID, dbrow);
+                            FuelLevyDefnIDs.Add(dbrow.FuelLevyDefnID);
+                            OwnerToFuelLevyDefn.Add(dbrow.ID, dbrow.FuelLevyDefnID);
                         }
-
                     }
                     return true;
                 }
@@ -150,6 +198,54 @@ namespace WBM_BackgroundProcessor.DataLookups
 
         #endregion
 
+        #region FuelLevy
+        private static bool getFuelLevy()
+        {
+            string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new wbm_common.DataObjects.FuelLevyRate.Search
+            {
+                SearchMode = wbm_common.DataObjects.FuelLevyRate.Search.SearchModeType.ListFuelLevyDefnID,
+                ListFuelLevyDefnID = FuelLevyDefnIDs
+            });
+            string response = CAPI.FetchFromAPIWithKeyID(jsonString, "FuelLevyRateSearch");
+            if (response == null)
+            {
+                logger.Error("wbm_api ReadFromAPI FuelLevyRateSearch return nothing");
+                return false;
+            }
+            else
+            {
+                try
+                {
+                    List<FuelLevyRate.dbRow> fuellevies = JsonConvert.DeserializeObject<List<FuelLevyRate.dbRow>>(response);
+                    FuelLevyRateDict = new Dictionary<int, List<FuelLevyRate.dbRow>>();
+
+                    foreach (int defnID in fuellevies.Select(x => x.FuelLevyDefnID).Distinct())
+                    {
+                        FuelLevyRateDict.Add(defnID, fuellevies.Where(x => x.FuelLevyDefnID == defnID).ToList());
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    logger.Error("wbm_api ReadFromAPI FuelLevyRateSearch: " + ex);
+                    return false;
+                }
+            }
+        }
+
+        public static List<FuelLevyRate.dbRow> GetFuelLevyFromOwnerID(int OwnerID)
+        {
+            if (OwnerToFuelLevyDefn.ContainsKey(OwnerID))
+            {
+                int DefnID = OwnerToFuelLevyDefn[OwnerID];
+                if (FuelLevyRateDict.ContainsKey(DefnID))
+                    return FuelLevyRateDict[DefnID];
+            }
+            return null;
+        }
+
+        #endregion
+
         public static bool CheckHeldData()
         {
             if (TimeSpan.FromTicks(DateTime.Now.Ticks - lastCalled.Ticks).TotalMinutes > 60)
@@ -158,6 +254,9 @@ namespace WBM_BackgroundProcessor.DataLookups
                     return false;
 
                 if (!getOwners())
+                    return false;
+
+                if (!getFuelLevy())
                     return false;
 
                 lastCalled = DateTime.Now;

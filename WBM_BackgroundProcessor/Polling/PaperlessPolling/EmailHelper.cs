@@ -27,10 +27,12 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 IdentifiersEmailed.Add(IssueType.Site, new List<string>());
                 IdentifiersEmailed.Add(IssueType.Owner, new List<string>());
                 IdentifiersEmailed.Add(IssueType.Format, new List<string>());
+                IdentifiersEmailed.Add(IssueType.Multiple, new List<string>());
                 KEYIDsEmailed = new Dictionary<IssueType, List<string>>();
                 KEYIDsEmailed.Add(IssueType.Site, new List<string>());
                 KEYIDsEmailed.Add(IssueType.Owner, new List<string>());
                 KEYIDsEmailed.Add(IssueType.Format, new List<string>());
+                KEYIDsEmailed.Add(IssueType.Multiple, new List<string>());
                 lastEmail = DateTime.Now.Date;
             }
         }
@@ -73,7 +75,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 myMM.Subject = "WBM Background Processor failed";
                 myMM.Body = body;
                 myMM.IsBodyHtml = true;
-                smtpClient.Send(myMM);
+                //smtpClient.Send(myMM);
             }
             catch (Exception e)
             {

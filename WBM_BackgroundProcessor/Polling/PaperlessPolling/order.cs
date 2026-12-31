@@ -1,14 +1,19 @@
-﻿using Azure;
-using Newtonsoft.Json;
+﻿using Newtonsoft.Json;
 using NLog;
 using NLog.Web;
-using System.Threading.Tasks;
+using OfficeOpenXml.Style;
+using System.Diagnostics.Eventing.Reader;
 using WBM_BackgroundProcessor.DataLookups;
 using WBM_BackgroundProcessor.Helpers;
 using WBM_BackgroundProcessor.Models;
 using WBM_BackgroundProcessor.Models.DataHolders;
+using WBM_BackgroundProcessor.Models.Excel;
 using WBM_BackgroundProcessor.Models.Paperless_DB;
 using wbm_common.DataObjects;
+using wbm_common.NonDatabaseObjects;
+using wbm_common.NonDatabaseObjects;
+using wbm_common.Paperless_DB_DataObjects;
+using static WBM_BackgroundProcessor.Models.Excel.ExcelExtraction;
 
 namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 {
@@ -16,13 +21,20 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
     {
         public class Poll
         {
+            public enum OrderEnum
+            {
+                Excel = 0,
+                TriggerRows = 1,
+                AwaitingTable = 2,
+                OneValue = 3
+            }
             private static Logger logger = LogManager.Setup().LoadConfigurationFromAppSettings().GetCurrentClassLogger();
-            TRIGGER_PICK_HEAD_DW trigger_record;
+            public TRIGGER_PICK_HEAD_DW trigger_record;
 
             Boolean CanDeleteTriggerRecord = false;
             Boolean PreviousCanDeleteTriggerRecord = false;
             Boolean PreviousCanProcessTriggerRecord = false;
-            Boolean LoadOwnerDataRequired = true;
+            public Boolean LoadOwnerDataRequired = true;
 
             int CurrentSiteID = 0;
             int CurrentCompanyID = 0;
@@ -31,26 +43,31 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
             string PreviousSiteName = "";
             string Owner = "";
             string PreviousOwner = "";
-            string CurrentKEYID = "";
-            string CurrentOrderNumber = "";
             Owner.dbRow CurrentOwner_dbRow = null;
 
-            OrderDataHolder CurrentOdh = null;
+            public OrderDataHolder CurrentOdh = null;
+            string CurrentCustomerAddressCustomerNumber = "";
 
-            List<ActionRateCode.dbRow> ListActionRateCode = null;
-            List<CustomerAddressDefault.dbRow> ListCustomerAddressDefault = null;
-            List<ConnoteFee.dbRow> ListConnoteFee = null;
-            List<PriorityOrder.dbRow> ListPriorityOrder = null;
+            public List<ActionRateCode.dbRow> ListActionRateCode = null;
+            public List<CustomerAddressDefault.dbRow> ListCustomerAddressDefault = null;
+            public List<CustomOptions.dbRow> ListCustomOptions = null;
+            public List<CustomOptions.dbRow> ListCustomOptionsForOwner = null;
+            int CustomOptionsCurrentOwnerID = 0;
+            public List<ConnoteFee.dbRow> ListConnoteFee = null;
+            public List<PriorityOrder.dbRow> ListPriorityOrder = null;
             Dictionary<string, ZoneProcessing.dbRow> DictZoneProcessing = new Dictionary<string, ZoneProcessing.dbRow>();
-            List<ProcessingRule.dbRow> ListProcessingRule = null;
-            List<RateCollection.dbRow> ListRateCollection = null;
-            List<RateCode.dbRow> ListRateCode = null;
-            List<TableRate.dbRow> ListTableRate = null;
-            List<Carrier.dbRow> ListCarrier = null;
-
+            public List<ProcessingRule.dbRow> ListProcessingRule = null;
+            public List<RateCollection.dbRow> ListRateCollection = null;
+            public List<RateFunction.dbRow> ListRateFunction = null;
+            Dictionary<int, int> DictRateFunctionSortOrder = new Dictionary<int, int>();
+            public List<RateCode.dbRow> ListRateCode = null;
+            public List<TableRate.dbRow> ListTableRate = null;
+            public List<Carrier.dbRow> ListCarrier = null;
+            List<WBM_PALLET_DW_ASATINSERT> ListPalletDWAsAtInsert = null;
+            List<string> ListPALNO = null;
 
             public Paperless_DB.PaperlessDatabase Paperless_DB;
-            private CommonAPI CAPI = new CommonAPI();
+            public CommonAPI CAPI = new CommonAPI();
 
             public Poll(Paperless_DB.PaperlessDatabase paperless_DB)
             {
@@ -60,37 +77,106 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
             public List<WBM_BackgroundProcessor.Models.Excel.TransExcel.Trans> ListTrans = new List<WBM_BackgroundProcessor.Models.Excel.TransExcel.Trans>();
 
             public int OrderCount = 0;
+            WBM_BackgroundProcessor.Models.Excel.TransExcel excelReport;
+            Dictionary<string, List<EERow>> ValuesFromExcel;
+            bool genExcel = false;
+            bool oneValue = false;
+            public List<(string, string)> OrdersThatDidntComplete = new List<(string, string)>();
+            public List<string> toSkip = new List<string>();
 
-            public async Task PollTriggerTable()
+            public async Task PollTriggerTable(OrderEnum ordEnm)
             {
-                Result<List<TRIGGER_PICK_HEAD_DW>> rtrigger_pickhead_dw;
-
-                rtrigger_pickhead_dw = await Paperless_DB.TRIGGER_PICK_HEAD_DW_List();
-
-                //TRIGGER_PICK_HEAD_DW tempRow = new TRIGGER_PICK_HEAD_DW();
-                //tempRow.KEYID = "HZLM_02300FFL-2467268";
-                //List<TRIGGER_PICK_HEAD_DW> tempList = new List<TRIGGER_PICK_HEAD_DW>();
-                //tempList.Add(tempRow);
-
-                //rtrigger_pickhead_dw = Result.Success<List<TRIGGER_PICK_HEAD_DW>>(tempList);
-
-
-                if (rtrigger_pickhead_dw.IsSuccess)
+                OrdersThatDidntComplete = new List<(string, string)>();
+                switch (ordEnm)
                 {
-                    foreach (TRIGGER_PICK_HEAD_DW my_trigger_record in rtrigger_pickhead_dw.Value)
-                    {
-                        await ProcessTPHDW(my_trigger_record);
-
-                        if (OrderCount > 50)
+                    case OrderEnum.OneValue:
+                        genExcel = true;
+                        oneValue = true;
+                        excelReport = new Models.Excel.TransExcel();
+                        pickhead_dw = await ReadPickHeadFromDB();
+                        if (!pickhead_dw.IsSuccess || pickhead_dw.Value.Count() == 0)
+                        {
+                            Console.WriteLine("Cannot read Order " + trigger_record.KEYID);
                             break;
-                    }
-                    if (OrderCount > 0)
+                        }
+                        trigger_record.KEYID = pickhead_dw.Value[0].KEYID;
+                        if (!toSkip.Contains(trigger_record.KEYID))
+                            await ProcessTPHDW(trigger_record);
+                        toSkip.Add(trigger_record.KEYID);
+                        //ProduceExcel();
+                        break;
+                    case OrderEnum.Excel:
+                        genExcel = true;
+                        excelReport = new Models.Excel.TransExcel();
+                        ValuesFromExcel = ExcelExtraction.ExtractOrder();
+                        foreach (string ckeyid in ValuesFromExcel.Keys)
+                        {
+                            trigger_record = new TRIGGER_PICK_HEAD_DW { KEYID = ckeyid };
+                            pickhead_dw = await ReadPickHeadFromDB();
+                            if (!pickhead_dw.IsSuccess || pickhead_dw.Value.Count() == 0)
+                            {
+                                OrdersThatDidntComplete.Add((ckeyid, "Unable to read Pick Head"));
+                                continue;
+                            }
+                            trigger_record.KEYID = pickhead_dw.Value[0].KEYID;
+                            await ProcessTPHDW(trigger_record);
+                        }
                         ProduceExcel();
+                        break;
+                    case OrderEnum.TriggerRows:
+                        // Single order
+
+                        genExcel = true;
+                        TRIGGER_PICK_HEAD_DW mtr = new TRIGGER_PICK_HEAD_DW();
+                        mtr.KEYID = "BLA_07690SO43050";
+                        await ProcessTPHDW(mtr);
+                        ProduceExcel();
+
+                        // Process from List 
+
+                        List<string> ListOrderNumbers = new List<string>();
+
+                        foreach (string orderNumber in ListOrderNumbers)
+                        {
+                            mtr.KEYID = orderNumber;
+                            await ProcessTPHDW(mtr);
+                        }
+                        ProduceExcel();
+
+                        // Process from db
+                      Result<List<TRIGGER_PICK_HEAD_DW>> rtrigger_pickhead_dw = await Paperless_DB.TRIGGER_PICK_HEAD_DW_List();
+
+                        if (rtrigger_pickhead_dw.IsSuccess)
+                        {
+                            foreach (TRIGGER_PICK_HEAD_DW my_trigger_record in rtrigger_pickhead_dw.Value)
+                            {
+                                await ProcessTPHDW(my_trigger_record);
+                            }
+                        }
+
+                        ProduceExcel();
+
+                        break;
+                    case OrderEnum.AwaitingTable:
+                        if (ReadAllAwaitingRowsFromAPI())
+                        {
+                            foreach (AwaitingPickHeadDW.dbRow AwtRw in AllAwaitingPickHeadDW)
+                            {
+                                trigger_record = new TRIGGER_PICK_HEAD_DW { KEYID = AwtRw.KEYID };
+                                pickhead_dw = await ReadPickHeadFromDB();
+                                if (!pickhead_dw.IsSuccess || pickhead_dw.Value.Count() == 0)
+                                    continue;
+                                trigger_record.KEYID = pickhead_dw.Value[0].KEYID;
+                                await ProcessTPHDW(trigger_record);
+                                // if successful delete from awaiting table?
+                            }
+                        }
+                        break;
                 }
             }
 
             DateTime now = DateTime.MinValue;
-            Result<List<PICK_HEAD_DW>> pickhead_dw = null;
+            public Result<List<PICK_HEAD_DW>> pickhead_dw = null;
             private async Task ProcessTPHDW(TRIGGER_PICK_HEAD_DW my_trigger_record)
             {
                 CanDeleteTriggerRecord = true;
@@ -106,31 +192,58 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 {
                     if (await ReadRecord())
                     {
-                        if (IsOrderReadyToProcess())
+                        if (await HasNoTransactionXref())
                         {
-                            if (DoTranslations())
+                            if (IsOrderReadyToProcess())
                             {
-                                if (ReadFromAPI())
+                                if (DoTranslations())
                                 {
-                                    if (await ProcessRecord())
+                                    if (ReadFromAPI())
                                     {
-                                        ProcessedSuccessfully = true;
-                                        SaveFunction();
+                                        if (await ProcessRecord())
+                                        {
+                                            //if (!genExcel)
+                                            {
+                                               // if (await Cost_Order())
+                                               // {
+                                                    ProcessedSuccessfully = true;
+                                                    SaveFunction();
+                                              //  }
+                                              //  else
+                                              //      OrdersThatDidntComplete.Add((trigger_record.KEYID, failedErrorMessage));
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            else if (!genExcel && ReadAwaitingRowsFromAPI())
+                            {
+                                if (PutInAwaitingDbTable())
+                                {
+                                    CanDeleteTriggerRecord = true;
+                                }
+                            }
+                            else
+                                OrdersThatDidntComplete.Add((trigger_record.KEYID, failedErrorMessage));
                         }
                         else
                         {
-                            CanDeleteTriggerRecord = false;
+                            OrdersThatDidntComplete.Add((trigger_record.KEYID, failedErrorMessage));
+                            // here we have already processed a transaction with this order so we're just going to delete it
+                            CanDeleteTriggerRecord = true;
                         }
                     }
+                    else
+                        OrdersThatDidntComplete.Add((trigger_record.KEYID, failedErrorMessage));
                 }
                 else
+                {
+                    OrdersThatDidntComplete.Add((trigger_record.KEYID, failedErrorMessage));
                     CanProcessTriggerRecord = false;
+                }
 
                 CanDeleteTriggerRecord = false;
-                if (CanDeleteTriggerRecord)
+                if (CanDeleteTriggerRecord && !genExcel)
                 {
                     // Delete trigger record
                     Result<int> deleted_trigger = await Paperless_DB.TRIGGER_PICK_HEAD_DW_Delete(my_trigger_record);
@@ -138,28 +251,166 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 
                 Console.WriteLine(trigger_record.KEYID + " : " + ProcessedSuccessfully);
             }
+            private bool PutInAwaitingDbTable()
+            {
+                AwaitingPickHeadDW APO = new AwaitingPickHeadDW();
+                APO.CalledFrom = GS.selfName;
+                APO.ChangedTime = DateTime.Now;
+                if (CurrentAwaitingPickHeadDW.Count() == 1)
+                {
+                    CurrentAwaitingPickHeadDW[0].LastUpdatedDate = APO.ChangedTime;
+                    APO.dbRow_instance = CurrentAwaitingPickHeadDW[0];
+                    return CAPI.SaveToAPI(APO, "/api/AwaitingPickHeadDWSave");
+                }
+                else
+                {
+                    AwaitingPickHeadDW.dbRow AwtPO = new AwaitingPickHeadDW.dbRow();
+                    AwtPO.ID = 0;
+                    AwtPO.InsertedDate = APO.ChangedTime;
+                    AwtPO.LastUpdatedDate = null;
+                    AwtPO.KEYID = trigger_record.KEYID;
+                    APO.dbRow_instance = AwtPO;
+
+                    return CAPI.SaveToAPI(APO, "/api/AwaitingPickHeadDWSave");
+                }
+            }
+            List<AwaitingPickHeadDW.dbRow> CurrentAwaitingPickHeadDW;
+            private bool ReadAwaitingRowsFromAPI()
+            {
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new wbm_common.DataObjects.AwaitingPickHeadDW.Search
+                {
+                    KEYID = trigger_record.KEYID,
+                    SearchMode = wbm_common.DataObjects.AwaitingPickHeadDW.Search.SearchModeType.KeyID
+                });
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "AwaitingPickHeadDWSearch");
+                if (response == null)
+                {
+                    logger.Error("order ReadAwaitingRowsFromAPI KEYID returned error: " + trigger_record.KEYID);
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        CurrentAwaitingPickHeadDW = JsonConvert.DeserializeObject<List<AwaitingPickHeadDW.dbRow>>(response);
+                        if (CurrentAwaitingPickHeadDW.Count() > 1)
+                        {
+                            logger.Error("order ReadAwaitingRowsFromAPI should only have one row in the database, returned "
+                                + CurrentAwaitingPickHeadDW.Count().ToString() + " rows");
+                            return false;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("order ReadAwaitingRowsFromAPI " + ex);
+                        return false;
+                    }
+                }
+                return true;
+            }
+            List<AwaitingPickHeadDW.dbRow> AllAwaitingPickHeadDW;
+            private bool ReadAllAwaitingRowsFromAPI()
+            {
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new wbm_common.DataObjects.AwaitingPickHeadDW.Search
+                {
+                    SearchMode = wbm_common.DataObjects.AwaitingPickHeadDW.Search.SearchModeType.Undefined
+                });
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "AwaitingPickHeadDWSearch");
+                if (response == null)
+                {
+                    logger.Error("order ReadAllAwaitingRowsFromAPI returned error");
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        AllAwaitingPickHeadDW = JsonConvert.DeserializeObject<List<AwaitingPickHeadDW.dbRow>>(response);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("order ReadAllAwaitingRowsFromAPI " + ex);
+                        return false;
+                    }
+                }
+                return true;
+            }
             private async Task<bool> ProcessRecord()
             {
-                Boolean rtnVal = true;
                 // We've read the PICK.HEAD record; need to create order data holder and read in other required data
                 CurrentOdh = new OrderDataHolder(CurrentCompanyID, CurrentSiteID, CurrentOwnerID);
+                CurrentOdh.addDebug = genExcel || oneValue;
                 CurrentOdh.PickHeadDW = pickhead_dw.Value[0];
 
-                CurrentKEYID = trigger_record.KEYID;
-
                 if (await GatherData())
-                    CurrentOdh.ProcessOrder();
-                else
-                    rtnVal = false;
+                {
+                    // Check and see if we have a customer address record and if not, create one
+                    if (CurrentOdh.CustomerAddress == null && CurrentCustomerAddressCustomerNumber != null && !(CurrentOdh.PickHeadDW.CUST_NO ?? "").Contains("null"))
+                    {
+                        // We won't use the new address in order processing; this is being created so that staff can then populate
+                        // with any processing flags needed, and will be used for future orders.
+                        if (!CreateNewCustomerAddress())
+                        {
+                            OrdersThatDidntComplete.Add((trigger_record.KEYID, "Failed to create Customer Address"));
+                            return false;
+                        }
+                    }
+                    else if (CurrentOdh.CustomerAddress != null && CurrentCustomerAddressCustomerNumber != null && !(CurrentOdh.PickHeadDW.CUST_NO ?? "").Contains("null") && !isAddressDataSame())
+                    {
+                        if (!updateAddress())
+                        {
+                            OrdersThatDidntComplete.Add((trigger_record.KEYID, "Failed to update Customer Address"));
+                            return false;
+                        }
+                    }
 
-                return rtnVal;
+                    // Set Owner flags
+                    SetOwnerFlags_ForODH();
+
+                    if (CurrentOdh.ProcessOrder())
+                        return true;
+                    else
+                    {
+                        OrdersThatDidntComplete.Add((trigger_record.KEYID, CurrentOdh.failedErrorMessage));
+                        return false;
+                    }
+                }
+                OrdersThatDidntComplete.Add((trigger_record.KEYID, "Order database rows failed to read from API, " + failedErrorMessage));
+                return false;
+            }
+            private string failedErrorMessage = "";
+
+            private bool isAddressDataSame()
+            {
+                return CurrentOdh.CustomerAddress.CustomerID == (CurrentOdh.PickHeadDW.CUST_NO ?? "")
+                    && CurrentOdh.CustomerAddress.Name == (CurrentOdh.PickHeadDW.CUST_NAME ?? "")
+                    && CurrentOdh.CustomerAddress.AddressLine1 == (CurrentOdh.PickHeadDW.CUST_ST1 ?? "")
+                    && CurrentOdh.CustomerAddress.AddressLine2 == (CurrentOdh.PickHeadDW.CUST_ST2 ?? "")
+                    && CurrentOdh.CustomerAddress.AddressLine3 == (CurrentOdh.PickHeadDW.CUST_ST3 ?? "")
+                    && CurrentOdh.CustomerAddress.Suburb == (CurrentOdh.PickHeadDW.CUST_SUB ?? "")
+                    && CurrentOdh.CustomerAddress.State == (CurrentOdh.PickHeadDW.STATE_CODE ?? "")
+                    && CurrentOdh.CustomerAddress.PostCode == (CurrentOdh.PickHeadDW.CUST_PCODE ?? "");
+            }
+            private bool updateAddress()
+            {
+                CurrentOdh.CustomerAddress.CustomerID = (CurrentOdh.PickHeadDW.CUST_NO ?? "");
+                CurrentOdh.CustomerAddress.Name = (CurrentOdh.PickHeadDW.CUST_NAME ?? "");
+                CurrentOdh.CustomerAddress.AddressLine1 = (CurrentOdh.PickHeadDW.CUST_ST1 ?? "");
+                CurrentOdh.CustomerAddress.AddressLine2 = (CurrentOdh.PickHeadDW.CUST_ST2 ?? "");
+                CurrentOdh.CustomerAddress.AddressLine3 = (CurrentOdh.PickHeadDW.CUST_ST3 ?? "");
+                CurrentOdh.CustomerAddress.Suburb = (CurrentOdh.PickHeadDW.CUST_SUB ?? "");
+                CurrentOdh.CustomerAddress.State = (CurrentOdh.PickHeadDW.STATE_CODE ?? "");
+                CurrentOdh.CustomerAddress.PostCode = (CurrentOdh.PickHeadDW.CUST_PCODE ?? "");
+                CustomerAddress CurrentCustAdd = new CustomerAddress();
+                CurrentCustAdd.dbRow_instance = CurrentOdh.CustomerAddress;
+                CurrentCustAdd.CalledFrom = GS.selfName;
+                CurrentCustAdd.ChangedTime = now;
+                return CAPI.SaveToAPI(CurrentCustAdd, "/api/CustomerAddressSave");
             }
 
             private async Task<bool> GatherData()
             {
                 Boolean rtnVal = true;
-
-                CurrentOrderNumber = CurrentOdh.PickHeadDW.PHEAD_ID;
 
                 //PW Data Warehouse tables
                 if (!await List_PickDetail())
@@ -178,17 +429,17 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 if (!await List_WBM_Stock())
                     rtnVal = false;
 
+                if (oneValue)
+                    CurrentOwner_dbRow = wbm_api.GetOwner_dbRow(CurrentOwnerID);
+
+                if (!await CheckForMergedPallets_OnOtherOrders())
+                    rtnVal = false;
+
                 if (LoadOwnerDataRequired)
                 {
                     CurrentOwner_dbRow = wbm_api.GetOwner_dbRow(CurrentOwnerID);
 
                     if (!await List_ActionRateCode())
-                        rtnVal = false;
-
-                    if (!await List_ProcessingRule())
-                        rtnVal = false;
-
-                    if (!await List_RateCollection())
                         rtnVal = false;
 
                     if (!await List_RateCode())
@@ -201,14 +452,29 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                         LoadOwnerDataRequired = false;
                 }
 
+                if (!await List_ProcessingRule())
+                    rtnVal = false;
+
+                if (!await List_RateCollection())
+                    rtnVal = false;
+
                 if (!await Get_ZoneProcessing())
                     rtnVal = false;
 
                 if (!await Get_CustomerAddress())
                     rtnVal = false;
 
+                if (!await List_Pallet_AtInsert())
+                    rtnVal = false;
+
+                if (!await List_Pallet_R())
+                    rtnVal = false;
+
                 CurrentOdh.ListActionRateCode = ListActionRateCode;
                 CurrentOdh.ListProcessingRule = ListProcessingRule;
+                CurrentOdh.ListRateCollection = ListRateCollection;
+                CurrentOdh.ListPalletAsInsert = ListPalletDWAsAtInsert;
+                CurrentOdh.ListPALNO = ListPALNO;
 
                 // Static data
                 if (ListCustomerAddressDefault == null)
@@ -227,24 +493,151 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     if (!await List_Carrier())
                         rtnVal = false;
 
+                if (ListCustomOptions == null)
+                    if (!await List_CustomOptions())
+                        rtnVal = false;
+
+                if (ListRateFunction == null)
+                    if (!await List_RateFunction())
+                        rtnVal = false;
+
                 CurrentOdh.ListCustomerAddressDefault = ListCustomerAddressDefault;
                 CurrentOdh.ListPriorityOrder = ListPriorityOrder;
                 CurrentOdh.ListConnoteFee = ListConnoteFee;
                 CurrentOdh.ListCarrier = ListCarrier;
+                CurrentOdh.DictRateFunctionSortOrder = DictRateFunctionSortOrder;
 
                 return rtnVal;
             }
 
+            private async Task<bool> CheckForMergedPallets_OnOtherOrders()
+            {
+                Boolean rtnVal = true;
+
+                // Find any despatch merge pallets that were loaded on other orders
+
+                // check the pallets on our order and see if any of them were on other orders
+
+                List<string> ListDespTargetPalletNumber = new List<string>();
+
+                List<string> ListOwnPallet_TRLoad = new List<string>();
+
+                List<string> ListDespFoundPallet = new List<string>();
+
+                List<string> ListOwnFoundPallet = new List<string>();
+
+                foreach (STOCK_MOVE_DW sm in CurrentOdh.ListStockMoveDW)
+                {
+                    switch (sm.MOVE_TYPE)
+                    {
+                        case "DESP.MERGE":
+                           // We're wanting the order that generates the move; CUST.NAME will be "To SSCC: pallet number"
+                            if (sm.CUST_NAME.StartsWith("To SSCC:"))
+                            {
+                                string palno = sm.CUST_NAME.Substring(8).Trim();
+
+                                if (!string.IsNullOrEmpty(palno))
+                                {
+                                    if (!ListDespTargetPalletNumber.Contains(palno))
+                                        ListDespTargetPalletNumber.Add(palno);
+                                }
+                            }
+                            break;
+                        case "TR.LOAD":
+                            if (!ListOwnPallet_TRLoad.Contains(sm.PAL_NO))
+                            {
+                                ListOwnPallet_TRLoad.Add(sm.PAL_NO);
+                            }
+                            break;
+                    }
+                }
+
+                // PAllets merged onto other orders..
+
+                #region Pallets merged to other orders
+                if (ListDespTargetPalletNumber.Count > 0)
+                {
+                    Result<List<STOCK_MOVE_DW>> stockmove_dw = null;
+
+                    stockmove_dw = await Paperless_DB.STOCK_MOVE_DW_ListByListPalNo(ListDespTargetPalletNumber);
+
+                    if (stockmove_dw.IsSuccess && stockmove_dw.Value.Count > 0)
+                    {
+                        // We have records.. see if any TR.LOAD is for another order
+                        foreach (STOCK_MOVE_DW sm in stockmove_dw.Value)
+                        {
+                            if (sm.MOVE_TYPE == "TR.LOAD" && sm.SITE_NO == Site)
+                            {
+                                // Remove # from string - if no # this returns the whole string anyway
+                                string match_invno = sm.INV_NO.Split('#', 2)[0];
+
+                                if (match_invno != pickhead_dw.Value[0].PHEAD_ID)
+                                {
+                                    // Different Order
+                                    if (!ListDespFoundPallet.Contains(sm.PAL_NO))
+                                        ListDespFoundPallet.Add(sm.PAL_NO); 
+                                }
+                            }
+                        }
+
+                        if (ListDespFoundPallet.Count > 0)
+                        {
+                            CurrentOdh.ListPallet_LoadedOutOnOtherOrder = ListDespFoundPallet;
+                        }
+                    }
+                    rtnVal = stockmove_dw.IsSuccess;
+                }
+                #endregion
+
+                #region Pallets on other orders
+                if (rtnVal && ListOwnPallet_TRLoad.Count > 0)
+                {
+                    Result<List<STOCK_MOVE_DW>> stockmove_dw = null;
+
+                    stockmove_dw = await Paperless_DB.STOCK_MOVE_DW_ListTRLOADByListPalNo(ListOwnPallet_TRLoad);
+
+                    if (stockmove_dw.IsSuccess && stockmove_dw.Value.Count > 0)
+                    {
+                        // We have records.. see if any TR.LOAD is for another order
+                        foreach (STOCK_MOVE_DW sm in stockmove_dw.Value)
+                        {
+                            if (sm.MOVE_TYPE == "TR.LOAD" && sm.SITE_NO == Site)
+                            {
+                                // Remove # from string - if no # this returns the whole string anyway
+                                string match_invno = sm.INV_NO.Split('#', 2)[0];
+
+                                if (match_invno != pickhead_dw.Value[0].PHEAD_ID)
+                                {
+                                    // Different Order
+                                    if (!ListOwnFoundPallet.Contains(sm.PAL_NO))
+                                        ListOwnFoundPallet.Add(sm.PAL_NO);
+                                }
+                            }
+                        }
+
+                        if (ListOwnFoundPallet.Count > 0)
+                        {
+                            CurrentOdh.ListPallet_FromOtherOrder = ListOwnFoundPallet;
+                        }
+                    }
+                    rtnVal = stockmove_dw.IsSuccess;
+
+                }
+
+                #endregion
+
+                return rtnVal;
+
+            }
+
+            Result<List<PICK_DETAIL_DW>> pickdetail_dw = null;
             private async Task<bool> List_PickDetail()
             {
-                Result<List<PICK_DETAIL_DW>> pickdetail_dw = null;
 
-                pickdetail_dw = await Paperless_DB.PICK_DETAIL_DW_ListByKeyIDStartsWith(CurrentKEYID);
+                pickdetail_dw = await Paperless_DB.PICK_DETAIL_DW_ListByKeyIDStartsWith(trigger_record.KEYID);
 
-                if (pickdetail_dw.IsSuccess)
-                {
+                if (pickdetail_dw.IsSuccess && CurrentOdh != null)
                     CurrentOdh.ListPickDetailDW = pickdetail_dw.Value;
-                }
 
                 return pickdetail_dw.IsSuccess;
             }
@@ -253,26 +646,48 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
             {
                 Result<List<STOCK_MOVE_DW>> stockmove_dw = null;
 
-                stockmove_dw = await Paperless_DB.STOCK_MOVE_DW_ListByInvNoStartsWith(CurrentOrderNumber + "#");
+                stockmove_dw = await Paperless_DB.STOCK_MOVE_DW_ListByInvNoOrOrdNo(pickhead_dw.Value[0].PHEAD_ID + "#");
 
-                if (stockmove_dw.IsSuccess)
-                {
-                    CurrentOdh.ListStockMoveDW= stockmove_dw.Value;
-                }
+                if (stockmove_dw.IsSuccess && CurrentOdh != null)
+                    CurrentOdh.ListStockMoveDW = stockmove_dw.Value;
 
                 return stockmove_dw.IsSuccess;
             }
 
+            private async Task<bool> List_Pallet_AtInsert()
+            {
+                Result<List<WBM_PALLET_DW_ASATINSERT>> pallet_dw_atinserts = null;
+
+                pallet_dw_atinserts = await Paperless_DB.WBM_PALLET_DW_ASASINSERT_ListByListPALNO(CurrentOdh.ListPALNO, Site);
+
+                if (pallet_dw_atinserts.IsSuccess)
+                    ListPalletDWAsAtInsert = pallet_dw_atinserts.Value;
+
+                return pallet_dw_atinserts.IsSuccess;
+            }
+
+            private async Task<bool> List_Pallet_R()
+            {
+                Result<List<PALLET_R_DW>> pallet_r_dw = null;
+
+                pallet_r_dw = await Paperless_DB.PALLET_R_ListByListPalNo(CurrentOdh.ListPALNO, Site);
+
+                if (pallet_r_dw.IsSuccess)
+                    CurrentOdh.ListPalletR = pallet_r_dw.Value;
+
+                return pallet_r_dw.IsSuccess;
+            }
+
+
+
+            Result<List<DB_TRANS>> dbTrans = null;
             private async Task<bool> List_DbTrans()
             {
-                Result<List<DB_TRANS>> dbTrans = null;
 
-                dbTrans = await Paperless_DB.DB_TRANS_ListByReference(CurrentOrderNumber);
+                dbTrans = await Paperless_DB.DB_TRANS_ListByReference(pickhead_dw.Value[0].PHEAD_ID);
 
-                if (dbTrans.IsSuccess)
-                {
-                    CurrentOdh.ListDBTrans= dbTrans.Value;
-                }
+                if (dbTrans.IsSuccess && CurrentOdh != null)
+                    CurrentOdh.ListDBTrans = dbTrans.Value;
 
                 return dbTrans.IsSuccess;
             }
@@ -284,9 +699,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 truck_load_dw = await Paperless_DB.TRUCK_LOAD_DW_ListByLoad_No(CurrentOdh.PickHeadDW.LOAD_NO);
 
                 if (truck_load_dw.IsSuccess)
-                {
                     CurrentOdh.ListTruckLoadDW = truck_load_dw.Value;
-                }
 
                 return truck_load_dw.IsSuccess;
             }
@@ -304,7 +717,8 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "StockSearch");
                 if (response == null)
                 {
-                    logger.Error("Order StockSearch returned no response");
+                    failedErrorMessage = "Order StockSearch returned no response";
+                    logger.Error(failedErrorMessage);
                     return false;
                 }
                 else
@@ -319,17 +733,15 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                         if (CurrentOdh.ListSKU.Count() != CurrentOdh.ListSKU.Count())
                         {
                             var missingSKUs = CurrentOdh.ListSKU.Except(CurrentOdh.ListStock.Select(x => x.ProductCode)).ToList();
-                            logger.Error("Order StockSearch missing SKUs: " + string.Join(", ", missingSKUs));
+                            failedErrorMessage = "Order StockSearch missing SKUs: " + string.Join(", ", missingSKUs);
+                            logger.Error(failedErrorMessage);
                             return false;
-                        }
-                        else
-                        {
-                            int i = 1;
                         }
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Order List_WBM_Stock " + ex);
+                        failedErrorMessage = "Order List_WBM_Stock " + ex;
+                        logger.Error(failedErrorMessage);
                         return false;
                     }
                 }
@@ -347,7 +759,8 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "ActionRateCodeSearch");
                 if (response == null)
                 {
-                    logger.Error("Order ActionRateCode returned no response");
+                    failedErrorMessage = "Order ActionRateCode returned no response";
+                    logger.Error(failedErrorMessage);
                     return false;
                 }
                 else
@@ -359,7 +772,8 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Owner List_ActionRateCode " + ex);
+                        failedErrorMessage = "Order List_ActionRateCode " + ex;
+                        logger.Error(failedErrorMessage);
                         return false;
                     }
                 }
@@ -376,7 +790,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "CustomerAddressDefaultSearch");
                 if (response == null)
                 {
-                    logger.Error("Order CustomerAddressDefault returned no response");
+                    failedErrorMessage = "Order CustomerAddressDefault returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -390,7 +806,8 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Order ListCustomerAddressDefault " + ex);
+                        failedErrorMessage = "Order ListCustomerAddressDefault " + ex;
+                        logger.Error(failedErrorMessage);
                         return false;
                     }
                 }
@@ -407,7 +824,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "PriorityOrderSearch");
                 if (response == null)
                 {
-                    logger.Error("Order PriorityOrder returned no response");
+                    failedErrorMessage = "Order PriorityOrder returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -419,7 +838,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Order ListPriorityOrder " + ex);
+                        failedErrorMessage = "Order ListPriorityOrder " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
@@ -436,7 +857,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "ConnoteFeeSearch");
                 if (response == null)
                 {
-                    logger.Error("Order ConnoteFee returned no response");
+                    failedErrorMessage = "Order ConnoteFee returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -445,29 +868,49 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     {
                         ListConnoteFee = JsonConvert.DeserializeObject<List<ConnoteFee.dbRow>>(response);
 
-                        ListConnoteFee = ListConnoteFee.OrderBy(cf => cf.OwnerID).ThenBy(cf => cf.SiteID).ThenBy(cf => cf.CustomerID).ThenBy(cf => cf.CustomerNumber).ThenBy(cf => cf.CarrierID).ToList();
+                        ListConnoteFee = ListConnoteFee.OrderBy(cf => cf.OwnerID).ThenBy(cf => cf.SiteID).ThenBy(cf => cf.CarrierID).ToList();
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Order ListPriorityOrder " + ex);
+                        failedErrorMessage = "Order ListConnoteFee " + ex;
+                        logger.Error(failedErrorMessage);
                         return false;
                     }
                 }
                 return true;
             }
 
+            private int lastRtCllDfnID = 0;
             private async Task<bool> List_RateCollection()
             {
+                if (CurrentOwner_dbRow == null)
+                    return false;
                 RateCollection.Search so = new RateCollection.Search();
-                so.ListRateCollectionDefnID = new List<int> { 1 };
                 so.SearchMode = RateCollection.Search.SearchModeType.SingleRateCollectionDefnID;
+                so.ListRateCollectionDefnID = new List<int> { CurrentOwner_dbRow.CurrentRateCollectionDefnID };
+
+                // Check for a change in RateCollectionDefnID based on dates.
+
+                if (pickhead_dw.Value[0].DEL_DATE != null && CurrentOwner_dbRow.DateOfChange != null && pickhead_dw.Value[0].DEL_DATE > CurrentOwner_dbRow.DateOfChange)
+                    so.ListRateCollectionDefnID = new List<int> { CurrentOwner_dbRow.NewRateCollectionDefnID };
+
+                // If the colection we already have are the same no need to fetch again
+
+                if (lastRtCllDfnID == so.ListRateCollectionDefnID[0])
+                    return true;
+                if (oneValue && ListRateCollection != null && ListRateCollection.Count() > 0)
+                {
+                    ListRateCollection = ListRateCollection.Where(x => x.RateCollectionDefnID == so.ListRateCollectionDefnID[0]).ToList();
+                    return true;
+                }
 
                 string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
 
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "RateCollectionSearch");
                 if (response == null)
                 {
-                    logger.Error("Order RateCollection returned no response");
+                    failedErrorMessage = "Order RateCollection returned no response";
+                    logger.Error(failedErrorMessage);
                     return false;
                 }
                 else
@@ -475,10 +918,13 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     try
                     {
                         ListRateCollection = JsonConvert.DeserializeObject<List<RateCollection.dbRow>>(response);
+                        lastRtCllDfnID = so.ListRateCollectionDefnID[0];
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Owner List_RateCollection " + ex);
+                        failedErrorMessage = "Order List_RateCollection " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
@@ -495,7 +941,8 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "RateCodeSearch");
                 if (response == null)
                 {
-                    logger.Error("Order RateCode returned no response");
+                    failedErrorMessage = "Order RateCode returned no response";
+                    logger.Error(failedErrorMessage);
                     return false;
                 }
                 else
@@ -506,7 +953,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Owner List_RateCode " + ex);
+                        failedErrorMessage = "Order List_RateCode " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
@@ -523,7 +972,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "TableRateSearch");
                 if (response == null)
                 {
-                    logger.Error("Order TableRate returned no response");
+                    failedErrorMessage = "Order TableRate returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -534,13 +985,56 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Owner TableRate " + ex);
+                        failedErrorMessage = "Order List_TableRate " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
                 return true;
             }
 
+            private async Task<bool> HasNoTransactionXref()
+            {
+                PaperlessTransactionXref.dbRow PaperlessTransactionXrefRow = null;
+                PaperlessTransactionXref.Search so = new PaperlessTransactionXref.Search();
+                so.SearchMode = PaperlessTransactionXref.Search.SearchModeType.PaperlessKeyID;
+                so.PaperlessKeyID = pickhead_dw.Value[0].PHEAD_ID;
+                if (so.PaperlessKeyID.Length > 5)
+                    so.PaperlessKeyID = so.PaperlessKeyID.Substring(5, so.PaperlessKeyID.Length - 5);
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "PaperlessTransactionXrefSearch");
+                if (response == null)
+                {
+                    failedErrorMessage = "Order PaperlessTrasactionXref returned no response";
+                    logger.Error(failedErrorMessage);
+
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        List<PaperlessTransactionXref.dbRow> ListPaperlessTransactionXref = JsonConvert.DeserializeObject<List<PaperlessTransactionXref.dbRow>>(response);
+
+                        if (ListPaperlessTransactionXref != null && ListPaperlessTransactionXref.Count > 0)
+                        {
+                            failedErrorMessage = "Already has a transaction";
+                            return false;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Order Get_PaperlessTransactionXref " + ex;
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                }
+                return true;
+            }
 
             private async Task<bool> Get_ZoneProcessing()
             {
@@ -563,7 +1057,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     response = CAPI.FetchFromAPIWithKeyID(jsonString, "ZoneProcessingSearch");
                     if (response == null)
                     {
-                        logger.Error("Order ZoneProcessing returned no response");
+                        failedErrorMessage = "Order ZoneProcessing returned no response";
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                     else
@@ -580,7 +1076,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                         }
                         catch (Exception ex)
                         {
-                            logger.Error("Order Get_ZoneProcessing " + ex);
+                            failedErrorMessage = "Order Get_ZoneProcessing " + ex;
+                            logger.Error(failedErrorMessage);
+
                             return false;
                         }
                     }
@@ -590,8 +1088,20 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 
             private async Task<bool> Get_CustomerAddress()
             {
-                string CustomerID = CurrentOdh.PickHeadDW.CUST_NO.Trim();
-                if (!string.IsNullOrEmpty(CustomerID))
+                // Check if we have a valid non null customernumber. Only trim if not null.
+
+                CurrentCustomerAddressCustomerNumber = CurrentOdh.PickHeadDW.CUST_NO;
+                if (CurrentCustomerAddressCustomerNumber != null)
+                {
+                    CurrentCustomerAddressCustomerNumber = CurrentCustomerAddressCustomerNumber.Trim();
+                }
+
+                if (string.IsNullOrEmpty(CurrentCustomerAddressCustomerNumber))
+                {
+                    CurrentCustomerAddressCustomerNumber = null;
+                    return true;
+                }
+                else
                 {
                     CustomerAddress.Search so = new CustomerAddress.Search();
                     so.SearchMode = CustomerAddress.Search.SearchModeType.OwnerCustomerID;
@@ -603,7 +1113,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     response = CAPI.FetchFromAPIWithKeyID(jsonString, "CustomerAddressSearch");
                     if (response == null)
                     {
-                        logger.Error("Order CustomerAddress returned sno response");
+                        failedErrorMessage = "Order CustomerAddress returned no response";
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                     else
@@ -613,60 +1125,124 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                             List<CustomerAddress.dbRow> ListCustomerAddress = JsonConvert.DeserializeObject<List<CustomerAddress.dbRow>>(response);
 
                             if (ListCustomerAddress != null && ListCustomerAddress.Count > 0)
-                            {
                                 CurrentOdh.CustomerAddress = ListCustomerAddress[0];
-                            }
                         }
                         catch (Exception ex)
                         {
-                            logger.Error("Order ListCustomerAddress " + ex);
+                            failedErrorMessage = "Order ListCustomerAddress " + ex;
+                            logger.Error(failedErrorMessage);
+
                             return false;
                         }
                     }
                     return true;
+                }
+            }
+
+            private bool CreateNewCustomerAddress()
+            {
+                // this is so it doesn't infinitely trigger
+                CustomerAddress CurrentCustAdd = new CustomerAddress();
+                CustomerAddress.dbRow dbRow = new CustomerAddress.dbRow();
+                dbRow.CompanyID = CurrentCompanyID;
+                dbRow.OwnerID = CurrentOwnerID;
+                dbRow.SiteID = CurrentSiteID;
+                dbRow.Paperless_KeyID = trigger_record.KEYID.Split("_")[0] + "_" + CurrentOdh.PickHeadDW.CUST_NO ?? "";
+                dbRow.PalletHireDelayDays = null;
+                dbRow.CreatedMethod = "WBM_Or_NCA";
+                dbRow.CreatedUserID = GS.selfUserID;
+                dbRow.CreatedDateTime = now;
+                dbRow.LastAmendedDateTime = now;
+                dbRow.LastAmendedMethod = "WBM_Or_NCA";
+                dbRow.LastAmendedUserID = GS.selfUserID;
+                dbRow.ID = 0;
+                dbRow.DeletedFlag = false;
+                dbRow.CustomerID = CurrentOdh.PickHeadDW.CUST_NO ?? "";
+                dbRow.Name = CurrentOdh.PickHeadDW.CUST_NAME ?? "";
+                dbRow.AddressLine1 = CurrentOdh.PickHeadDW.CUST_ST1 ?? "";
+                dbRow.AddressLine2 = CurrentOdh.PickHeadDW.CUST_ST2 ?? "";
+                dbRow.AddressLine3 = CurrentOdh.PickHeadDW.CUST_ST3 ?? "";
+                dbRow.AddressLine4 = "";
+                dbRow.Suburb = CurrentOdh.PickHeadDW.CUST_SUB ?? "";
+                dbRow.State = CurrentOdh.PickHeadDW.STATE_CODE ?? "";
+                dbRow.PostCode = CurrentOdh.PickHeadDW.CUST_PCODE ?? "";
+                dbRow.Connote_RateCollectionRateChargeCode = "";
+                CurrentCustAdd.dbRow_instance = dbRow;
+
+                ToDo toDo = new ToDo();
+                toDo.CalledFrom = GS.selfName;
+                toDo.ChangedTime = now;
+                ToDo.dbRow tododbrow = new ToDo.dbRow();
+                tododbrow.DeletedFlag = false;
+                tododbrow.CategoryID = 2;
+                tododbrow.ChangeHeaderTableID = 23;
+                tododbrow.CompanyID = CurrentCompanyID;
+                tododbrow.CreatedDateTime = now;
+                tododbrow.CreatedMethod = "WBM_Or_NCA";
+                tododbrow.CreatedUserID = GS.selfUserID;
+                tododbrow.Description = "New Customer " + (CurrentOdh.PickHeadDW.CUST_NAME ?? "") + " for " + Owner;
+                tododbrow.EventDateTime = now;
+                tododbrow.LastAmendedDateTime = now;
+                tododbrow.LastAmendedMethod = "WBM_Or_NCA";// all these rows have limited characters so truncate where you can
+                tododbrow.LastAmendedUserID = GS.selfUserID;
+                tododbrow.Note = "Created From details on an Order, please check fields";
+                tododbrow.OwnerID = CurrentOwnerID;
+                tododbrow.SiteID = CurrentSiteID;
+                tododbrow.SourceID = 0;
+                tododbrow.StatusID = 0;
+                toDo.dbRow_instance = tododbrow;
+                CurrentCustAdd.ToDo = toDo;
+
+                CurrentCustAdd.CalledFrom = GS.selfName;
+                CurrentCustAdd.ChangedTime = now;
+
+                return CAPI.SaveToAPI(CurrentCustAdd, "/api/CustomerAddressSave");
+            }
+
+            private int lastPrDfnID = 0;
+            private async Task<bool> List_ProcessingRule()
+            {
+                if (CurrentOwner_dbRow == null)
+                    return false;
+                ProcessingRule.Search so = new ProcessingRule.Search();
+                so.SearchMode = ProcessingRule.Search.SearchModeType.ProcessingRuleDefnID;
+                so.ProcessingRuleDefnID = CurrentOwner_dbRow.CurrentProcessingRuleDefnID;
+                if (pickhead_dw.Value[0].DEL_DATE != null && CurrentOwner_dbRow.DateOfChange != null && pickhead_dw.Value[0].DEL_DATE > CurrentOwner_dbRow.DateOfChange)
+                    so.ProcessingRuleDefnID = CurrentOwner_dbRow.NewProcessingRuleDefnID;
+                if (lastPrDfnID == so.ProcessingRuleDefnID)
+                    return true;
+                if (oneValue && ListProcessingRule != null && ListProcessingRule.Count() > 0)
+                {
+                    ListProcessingRule = ListProcessingRule.Where(x => x.ProcessingRuleDefnID == so.ProcessingRuleDefnID && x.ProcessCategoryID == 3).OrderBy(pr => pr.SortOrder).ToList();
+                    return true;
+                }
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "ProcessingRuleSearch");
+                if (response == null)
+                {
+                    failedErrorMessage = "Order ProcessingRuleSearch returned no response";
+                    logger.Error("Order ProcessingRuleSearch returned no response");
+                    return false;
                 }
                 else
                 {
-                    return true;
-                }
-
-            }
-
-            private async Task<bool> List_ProcessingRule()
-            {
-                if (CurrentOwner_dbRow != null)
-                {
-                    ProcessingRule.Search so = new ProcessingRule.Search();
-                    so.SearchMode = ProcessingRule.Search.SearchModeType.ProcessingRuleDefnID;
-                    so.ProcessingRuleDefnID = CurrentOwner_dbRow.CurrentProcessingRuleDefnID;
-
-                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
-
-                    response = CAPI.FetchFromAPIWithKeyID(jsonString, "ProcessingRuleSearch");
-                    if (response == null)
+                    try
                     {
-                        logger.Error("Order ProcessingRuleSearch returned no response");
+                        ListProcessingRule = JsonConvert.DeserializeObject<List<ProcessingRule.dbRow>>(response);
+
+                        // Only want paperless order process
+                        ListProcessingRule = ListProcessingRule.Where(pr => pr.ProcessCategoryID == 3).OrderBy(pr => pr.SortOrder).ToList();
+                        lastPrDfnID = so.ProcessingRuleDefnID;
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Order List_ProcessingRule " + ex;
+                        logger.Error("Order List_ProcessingRule " + ex);
                         return false;
                     }
-                    else
-                    {
-                        try
-                        {
-                            ListProcessingRule = JsonConvert.DeserializeObject<List<ProcessingRule.dbRow>>(response);
-
-                            // Only want paperless order process
-                            ListProcessingRule = ListProcessingRule.Where(pr => pr.ProcessCategoryID == 3).OrderBy(pr => pr.SortOrder).ToList();
-
-                        }
-                        catch (Exception ex)
-                        {
-                            logger.Error("Order ListPriorityOrder " + ex);
-                            return false;
-                        }
-                    }
-                    return true;
                 }
-                return false;
+                return true;
             }
 
             private async Task<bool> List_Carrier()
@@ -679,7 +1255,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "CarrierSearch");
                 if (response == null)
                 {
-                    logger.Error("Order Carrier returned no response");
+                    failedErrorMessage = "Order Carrier returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -690,39 +1268,177 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Order ListCarrier" + ex);
+                        failedErrorMessage = "Order ListCarrier " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
                 return true;
             }
 
+            private async Task<bool> List_CustomOptions()
+            {
+                CustomOptions.Search so = new CustomOptions.Search();
+                so.SearchMode = CustomOptions.Search.SearchModeType.AllNoExtended;
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "CustomOptionsSearch");
+                if (response == null)
+                {
+                    failedErrorMessage = "Order CustomOptions returned no response";
+                    logger.Error(failedErrorMessage);
+
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        ListCustomOptions = JsonConvert.DeserializeObject<List<CustomOptions.dbRow>>(response);
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Order ListCustomOptions " + ex;
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            private async Task<bool> List_RateFunction()
+            {
+                RateFunction.Search so = new RateFunction.Search();
+                so.SearchMode = RateFunction.Search.SearchModeType.AllRecords;
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "RateFunctionSearch");
+                if (response == null)
+                {
+                    failedErrorMessage = "Order RateFunction returned no response";
+                    logger.Error(failedErrorMessage);
+
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        ListRateFunction = JsonConvert.DeserializeObject<List<RateFunction.dbRow>>(response);
+
+                        foreach (RateFunction.dbRow rfRow in ListRateFunction)
+                        {
+                            if (!DictRateFunctionSortOrder.ContainsKey(rfRow.ID))
+                                DictRateFunctionSortOrder.Add(rfRow.ID, rfRow.SortOrder);
+                        }
+
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Order ListRateFunction " + ex;
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            private async Task<bool> Cost_Order()
+            {
+                Transaction_Costing tc = new Transaction_Costing();
+                tc.thRow = CurrentOdh.TransactionHolder.TransactionHeader_Row;
+                tc.ListTransactionDetail_Costing = new List<Transaction_Costing.TransactionDetail_Costing>();
+
+                Transaction_Costing.TransactionDetail_Costing tdc;
+                foreach (TransactionDetail.dbRow td in CurrentOdh.TransactionHolder.ListTransactionDetail)
+                {
+                    tdc = new Transaction_Costing.TransactionDetail_Costing();
+                    tdc.tdRow = td;
+                    tc.ListTransactionDetail_Costing.Add(tdc);
+                }
+
+                Transaction_CostingHolder sendtch = new Transaction_CostingHolder(tc);
+                Transaction_CostingHolder returntch = null;
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(sendtch);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "TransactionCostingCost");
+                if (response == null)
+                {
+                    failedErrorMessage = "Order TransactionCostingCost returned no response";
+                    logger.Error(failedErrorMessage);
+
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        returntch = JsonConvert.DeserializeObject<Transaction_CostingHolder>(response);
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Order TransactionCostingCost deserialise " + ex;
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+
+                    // only here if successful deserialise
+                    if (returntch.CostedOK == true)
+                    {
+                        if (returntch.ListTransactionCosting[0].CostedOK == false)
+                        {
+                            failedErrorMessage = "Order TransactionCostingCost returned CostedOK = false";
+                            logger.Error(failedErrorMessage);
+
+                            return false;
+                        }
+                        else
+                        {
+                            ProcessReturnCosting(returntch.ListTransactionCosting[0]);
+                        }
+                    }
+                    else
+                    {
+                        failedErrorMessage = "Order TransactionCostingCost returned no costing records";
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            private void ProcessReturnCosting(wbm_common.NonDatabaseObjects.Transaction_Costing tc)
+            {
+                CurrentOdh.TransactionHolder.TransactionHeader_Row = tc.thRow;
+                CurrentOdh.TransactionHolder.ListTransactionDetail.Clear();
+                foreach (Transaction_Costing.TransactionDetail_Costing tdc in tc.ListTransactionDetail_Costing)
+                {
+                    TransactionDetail.dbRow td = tdc.tdRow;
+                    CurrentOdh.TransactionHolder.ListTransactionDetail.Add(td);
+                }
+                CurrentOdh.TransactionHolder.TransactionHeader_Row.InvoiceExGST = CurrentOdh.TransactionHolder.TransactionHeader_Row.InvoiceExFuel + CurrentOdh.TransactionHolder.TransactionHeader_Row.InvoiceFuel;
+            }
 
             private bool SaveFunction()
             {
-                ListTrans.Add(new WBM_BackgroundProcessor.Models.Excel.TransExcel.Trans(CurrentOdh.TransactionHeader, CurrentOdh.ListTransactionDetail));
+                ListTrans.Add(new WBM_BackgroundProcessor.Models.Excel.TransExcel.Trans(CurrentOdh.TransactionHolder.TransactionHeader_Row, CurrentOdh.TransactionHolder.ListTransactionDetail, CurrentOdh.TransactionHolder.ListTransactionException, pickhead_dw.Value[0].KEYID));
                 OrderCount++;
 
                 try
                 {
-                    //if (CurrentCarAdd.dbRow_instance.ID == 0)
-                    //{
-                    //    SaveAPIFunctionCall();
-                    //}
-                    //else if (isCarrierDifferent())
-                    //{
-                    //    // Only update if something has changed to avoid unnecessary API calls
-                    //    SaveAPIFunctionCall();
-                    //}
-                    //else
-                    //{
-                    //    // No changes, so can delete trigger record but don't need to call API
-                    //    CanDeleteTriggerRecord = true;
-                    //}
+                    //SaveAPIFunctionCall();
                 }
                 catch (Exception ex)
                 {
-                    logger.Error("Carrier SaveFunction " + ex);
+                    logger.Error("Order SaveFunction " + ex);
                     return false;
                 }
 
@@ -743,18 +1459,27 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     CanDeleteTriggerRecord = true;
                     return false;
                 }
+                if (!await List_PickDetail())
+                    return false;
+
+                if (!await List_StockMove())
+                    return false;
+
+                if (!await List_DbTrans())
+                    return false;
+
                 return pickhead_dw.IsSuccess && pickhead_dw.Value.Count() > 0;
             }
 
             private void SaveAPIFunctionCall()
             {
-                //CurrentCarAdd.CalledFrom = GS.selfName;
-                //CurrentCarAdd.ChangedTime = now;
+                CurrentOdh.TransactionHolder.CalledFrom = GS.selfName;
+                CurrentOdh.TransactionHolder.ChangedTime = now;
 
-                //if (CAPI.SaveToAPI(CurrentCarAdd, "/api/CarrierSave"))
-                //    CanDeleteTriggerRecord = true;
-                //else
-                //    CanDeleteTriggerRecord = false; // error 
+                //   if (CAPI.SaveToAPI(CurrentOdh.TransactionHolder, "/api/TransactionHolderSave"))
+                //       CanDeleteTriggerRecord = true;
+                //   else
+                //       CanDeleteTriggerRecord = false; // error 
             }
 
             private bool ReadFromAPI()
@@ -772,8 +1497,19 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 // check if order is in a status that should be processed, or if we need to wait for more updates to come in before processing
                 if (pickhead_dw.Value[0].PHEAD_STATUS == "10")
                     return true;
-                else
-                    return false;
+                failedErrorMessage = "PHEAD_STATUS = " + (pickhead_dw.Value[0].PHEAD_STATUS == "" ? "<empty string>" : pickhead_dw.Value[0].PHEAD_STATUS);
+                return false;
+            }
+
+            private void SetOwnerFlags_ForODH()
+            {
+                if (CurrentOwnerID != CustomOptionsCurrentOwnerID)
+                {
+                    ListCustomOptionsForOwner = ListCustomOptions.Where(r => r.OwnerID == CurrentOwnerID || r.OwnerID == 0).ToList();
+                    CustomOptionsCurrentOwnerID = CurrentOwnerID;
+                }
+
+                CurrentOdh.ListCustomOptions = ListCustomOptionsForOwner;
             }
 
             private Boolean CanProcess()
@@ -828,6 +1564,8 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                                 EmailHelper.SendEmail(trigger_record.KEYID, Site, EmailHelper.IssueType.Site, "Order");
                             else if (OwnerFS == wbm_api.FieldState.NotFound)
                                 EmailHelper.SendEmail(trigger_record.KEYID, Owner, EmailHelper.IssueType.Owner, "Order");
+
+                            failedErrorMessage = "site or owner not found";
                             return false;
                         }
                         else if (SiteFS == wbm_api.FieldState.Inactive || OwnerFS == wbm_api.FieldState.Inactive)
@@ -836,6 +1574,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                             CanDeleteTriggerRecord = true;
                             PreviousCanDeleteTriggerRecord = true;
                             PreviousCanProcessTriggerRecord = false;
+                            failedErrorMessage = "site or owner is inactive";
                             return false;
                         }
                         else
@@ -850,6 +1589,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 else
                     EmailHelper.SendEmail(trigger_record.KEYID, "", EmailHelper.IssueType.Format, "Order");
 
+                failedErrorMessage = "CanProcess failed to end of routine";
                 return false;
             }
 
@@ -860,7 +1600,8 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
             private wbm_api.FieldState FindOwnerFS()
             {
                 PreviousOwner = Owner;
-                LoadOwnerDataRequired = true;
+                if (!oneValue)
+                    LoadOwnerDataRequired = true;
                 CurrentOwnerID = wbm_api.GetOwnerID(Owner);
                 if (CurrentOwnerID == 0) // site doesn't exist
                     return wbm_api.FieldState.NotFound;
@@ -882,6 +1623,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 return wbm_api.FieldState.Active;
             }
 
+
+
+
             public async Task ProduceExcel()
             {
 
@@ -893,14 +1637,23 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 tc.ListRateCode = ListRateCode;
                 tc.ProcessListTrans(ref ListTrans);
 
-                WBM_BackgroundProcessor.Models.Excel.TransExcel excelReport = new Models.Excel.TransExcel(ListTrans);
+                if (excelReport == null)
+                    excelReport = new TransExcel();
+
+                excelReport.ListTrans = ListTrans;
+                if (ValuesFromExcel != null)
+                    excelReport.ExcelValues = ValuesFromExcel;
+                else
+                    excelReport.ExcelValues = new Dictionary<string, List<EERow>>();
+
+                excelReport.ValuesThatDidntComplete = OrdersThatDidntComplete;
 
                 await excelReport.GenerateExcel();
 
                 WBM_BackgroundProcessor.Helpers.general.debugWriteFile(excelReport.ms, "OrderExcel");
-
-
             }
         }
     }
 }
+
+    

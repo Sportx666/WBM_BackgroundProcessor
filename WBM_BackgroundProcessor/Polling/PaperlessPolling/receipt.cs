@@ -2,13 +2,20 @@
 using Newtonsoft.Json;
 using NLog;
 using NLog.Web;
+using OfficeOpenXml.FormulaParsing.Excel.Functions.DateTime;
+using OfficeOpenXml.Style;
 using System.Threading.Tasks;
 using WBM_BackgroundProcessor.DataLookups;
 using WBM_BackgroundProcessor.Helpers;
 using WBM_BackgroundProcessor.Models;
+using wbm_common.NonDatabaseObjects;
 using WBM_BackgroundProcessor.Models.DataHolders;
+using WBM_BackgroundProcessor.Models.Excel;
 using WBM_BackgroundProcessor.Models.Paperless_DB;
 using wbm_common.DataObjects;
+using wbm_common.NonDatabaseObjects;
+using static WBM_BackgroundProcessor.Models.Excel.ExcelExtraction;
+using wbm_common.Paperless_DB_DataObjects;
 
 namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 {
@@ -16,17 +23,26 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
     {
         public class Poll
         {
+            public enum ReceiptEnum
+            {
+                Excel = 0,
+                TriggerRows = 1,
+                AwaitingTable = 2,
+                OneValue = 3
+            }
+
             private static Logger logger = LogManager.Setup().LoadConfigurationFromAppSettings().GetCurrentClassLogger();
-            string UnCutID;
+            public string UnCutID;
 
             Boolean CanDeleteTriggerRecord = false;
             Boolean PreviousCanDeleteTriggerRecord = false;
             Boolean PreviousCanProcessTriggerRecord = false;
-            Boolean LoadOwnerDataRequired = true;
+            public Boolean LoadOwnerDataRequired = true;
 
             int CurrentSiteID = 0;
             int CurrentCompanyID = 0;
             int CurrentOwnerID = 0;
+            int CustomOptionsCurrentOwnerID = 0;
             string Site = "";
             string PreviousSiteName = "";
             string Owner = "";
@@ -34,21 +50,27 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
             string CurrentReceiptNumber = "";
             Owner.dbRow CurrentOwner_dbRow = null;
 
-            ReceiptDataHolder CurrentRdh = null;
+            public ReceiptDataHolder CurrentRdh = null;
 
-            List<ActionRateCode.dbRow> ListActionRateCode = null;
-            List<ZoneProcessing.dbRow> ListZoneProcessing = null;
-            List<ProcessingRule.dbRow> ListProcessingRule = null;
-            List<RateCollection.dbRow> ListRateCollection = null;
-            List<RateCode.dbRow> ListRateCode = null;
-            List<TableRate.dbRow> ListTableRate = null;
-            List<DevanLookup.dbRow> ListDevanLookup { get; set; }
-            List<ContainerHeavyLift.dbRow> ListContainerHeavyLift { get; set; }
-            List<ContainerLift.dbRow> ListContainerLift { get; set; }
-            List<StockRateCategory.dbRow> ListStockRateCategory { get; set; }
+            public List<CustomerAddressDefault.dbRow> ListCustomerAddressDefault = null;
+            public List<CustomOptions.dbRow> ListCustomOptions = null;
+            public List<CustomOptions.dbRow> ListCustomOptionsForOwner = null;
+            public List<ActionRateCode.dbRow> ListActionRateCode = null;
+            public List<ZoneProcessing.dbRow> ListZoneProcessing = null;
+            public List<ProcessingRule.dbRow> ListProcessingRule = null;
+            public List<RateCollection.dbRow> ListRateCollection = null;
+            public List<RateFunction.dbRow> ListRateFunction = null;
+            Dictionary<int, int> DictRateFunctionSortOrder = new Dictionary<int, int>();
+            public List<RateCode.dbRow> ListRateCode = null;
+            public List<TableRate.dbRow> ListTableRate = null;
+            public List<DevanLookup.dbRow> ListDevanLookup { get; set; }
+            public List<ContainerHeavyLift.dbRow> ListContainerHeavyLift { get; set; }
+            public List<ContainerLift.dbRow> ListContainerLift { get; set; }
+            public List<ContainerUnLoadType.dbRow> ListContainerUnLoadType { get; set; }
+            public List<StockRateCategory.dbRow> ListStockRateCategory { get; set; }
 
             public Paperless_DB.PaperlessDatabase Paperless_DB;
-            private CommonAPI CAPI = new CommonAPI();
+            public CommonAPI CAPI = new CommonAPI();
 
             public Poll(Paperless_DB.PaperlessDatabase paperless_DB)
             {
@@ -57,60 +79,119 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 
             public List<WBM_BackgroundProcessor.Models.Excel.TransExcel.Trans> ListTrans = new List<WBM_BackgroundProcessor.Models.Excel.TransExcel.Trans>();
 
-            private List<string> ListIgnoreKey = new List<string>();
             public int ReceiptCount = 0;
-
-            public async Task PollTriggerTable()
+            Dictionary<string, List<EERow>> ExcelValues;
+            bool genExcel = false;
+            bool oneValue = false;
+            public List<(string, string)> ReceiptsThatDidntComplete = new List<(string, string)>();
+            public List<string> toSkip = new List<string>();
+            public async Task PollTriggerTable(ReceiptEnum RecEnm)
             {
-                Result<List<TRIGGER_PURCH_ORD_PROD_DW>> rtrigger_purchOrd_dw;
-
-                rtrigger_purchOrd_dw = await Paperless_DB.TRIGGER_PURCH_ORD_PROD_DW_List();
-
-                if (rtrigger_purchOrd_dw.IsSuccess)
+                ReceiptsThatDidntComplete = new List<(string, string)>();
+                switch (RecEnm)
                 {
-                    // because the new rows enter the database split up like
-                    // BLA_06400PO-044290_1, BLA_06400PO-044290_2_1, BLA_06400PO-044290_2_2, BLA_06400PO-044290_3_1 
-                    // we collect these together under BLA_06400PO-044290 and process all the parts we have. So we pass around lists of Purch Ord Prods.
-                    List<string> PublicIDsUncut = rtrigger_purchOrd_dw.Value
-                        .Where(x => x.KEYID.Contains("VPO-A-26506") ||
-x.KEYID.Contains("VPO-A-27041") ||
-x.KEYID.Contains("VPO-A-27104") ||
-x.KEYID.Contains("VPO-A-27166A") ||
-x.KEYID.Contains("VPO-A-27265") ||
-x.KEYID.Contains("VPO-A-27274") ||
-x.KEYID.Contains("VPO-A-27356") ||
-x.KEYID.Contains("VPO-A-27390") ||
-x.KEYID.Contains("VPO-A-27401") ||
-x.KEYID.Contains("VPO-A-27457") ||
-x.KEYID.Contains("VPO-A-27469") ||
-x.KEYID.Contains("VPO-A-27574") ||
-x.KEYID.Contains("VPO-A-27613") ||
-x.KEYID.Contains("VPO-A-27624") ||
-x.KEYID.Contains("VPO-A-27645") ||
-x.KEYID.Contains("VPO-A-27681") ||
-x.KEYID.Contains("VPO-A-27695") ||
-x.KEYID.Contains("VPO-A-27709") ||
-x.KEYID.Contains("VPO-A-28742")
-)
-                        .Where(x => x.KEYID.Contains("_"))
-                        .Select(x => x.KEYID.Split('_')[0] + "_" + x.KEYID.Split('_')[1]).Distinct()
-                        .Where(x => !ListIgnoreKey.Contains(x)).ToList();
-                    foreach (string UnCutIDSub in PublicIDsUncut)
-                    {
-                        await ProcessTPODW(rtrigger_purchOrd_dw.Value.Where(x => x.KEYID.StartsWith(UnCutIDSub)).ToList(), UnCutIDSub);
-                        if (ReceiptCount > 100)
+                    case ReceiptEnum.OneValue:
+                        genExcel = true;
+                        oneValue = true;
+                        purchOrd_dw = await ReadPurchOrdFromDB();
+                        if (!purchOrd_dw.IsSuccess || purchOrd_dw.Value.Count() == 0 || !purchOrd_dw.Value[0].KEYID.Contains("_"))
+                        {
+                            Console.WriteLine("Couldn't read Receipt " + UnCutID);
                             break;
-                    }
-                    if (ReceiptCount > 0)
+                        }
+                        string OneUnCutKeyID = purchOrd_dw.Value[0].SITE_NO + "_" + purchOrd_dw.Value[0].KEYID.Split("_")[1];
+                        if (!toSkip.Contains(OneUnCutKeyID))
+                            await ProcessTPODW(new List<TRIGGER_PURCH_ORD_PROD_DW> { new TRIGGER_PURCH_ORD_PROD_DW { KEYID = OneUnCutKeyID } }, OneUnCutKeyID);
+                        toSkip.Add(OneUnCutKeyID);
+                        //ExcelValues.Add(purchOrd_dw.Value[0].KEYID.Split("_")[1], ExcelValues[UnCutID]);
+                        break;
+                    case ReceiptEnum.Excel:
+                        genExcel = true;
+                        ExcelValues = ExcelExtraction.ExtractReceipt();
+                        List<string> ExcelKeys = ExcelValues.Keys.ToList();
+                        foreach (string KeyIDFromExcel in ExcelKeys) 
+                        {
+                            UnCutID = KeyIDFromExcel;
+                            purchOrd_dw = await ReadPurchOrdFromDB();
+                            if (!purchOrd_dw.IsSuccess || purchOrd_dw.Value.Count() == 0 || !purchOrd_dw.Value[0].KEYID.Contains("_"))
+                            {
+                                ReceiptsThatDidntComplete.Add((KeyIDFromExcel, "Couldn't read Purch Ord Row"));
+                                continue;
+                            }
+                            if (ExcelValues.ContainsKey(purchOrd_dw.Value[0].KEYID.Split("_")[1])) // the excel docs give us some kind of repeats
+                                continue;
+                            string UnCutKeyID = purchOrd_dw.Value[0].SITE_NO + "_" + purchOrd_dw.Value[0].KEYID.Split("_")[1];
+                            await ProcessTPODW(new List<TRIGGER_PURCH_ORD_PROD_DW> { new TRIGGER_PURCH_ORD_PROD_DW { KEYID = UnCutKeyID } }, UnCutKeyID);
+                            // since the excel doc has missing HZLM_2300 type parts we need to fix the dictionary we make in receipt but not in order
+                            ExcelValues.Add(purchOrd_dw.Value[0].KEYID.Split("_")[1], ExcelValues[KeyIDFromExcel]);
+                        }
                         ProduceExcel();
+                        break;
+                    case ReceiptEnum.TriggerRows:
+
+                        // Single PO
+                        genExcel = true;
+                        TRIGGER_PURCH_ORD_PROD_DW trow = new TRIGGER_PURCH_ORD_PROD_DW();
+                        trow.KEYID = "HZLM_02300VPO-A-30203";
+
+                        List<TRIGGER_PURCH_ORD_PROD_DW> tempList = new List<TRIGGER_PURCH_ORD_PROD_DW>();
+                        tempList.Add(trow);
+                        await ProcessTPODW(tempList, trow.KEYID);
+                        ProduceExcel();
+
+                        // List of PO
+                        List<string> ListPONumbers = new List<string>();
+
+                        foreach (string PONumber in ListPONumbers)
+                        {
+                            trow.KEYID = PONumber;
+                            tempList.Clear();
+                            tempList.Add(trow);
+                            await ProcessTPODW(tempList, PONumber);
+                        }
+                        ProduceExcel();
+
+                        Result<List<TRIGGER_PURCH_ORD_PROD_DW>> rtrigger_purchOrd_dw = await Paperless_DB.TRIGGER_PURCH_ORD_PROD_DW_List();
+
+                        if (rtrigger_purchOrd_dw.IsSuccess)
+                        {
+                            // because the new rows enter the database split up like
+                            // BLA_06400PO-044290_1, BLA_06400PO-044290_2_1, BLA_06400PO-044290_2_2, BLA_06400PO-044290_3_1 
+                            // we collect these together under BLA_06400PO-044290 and process all the parts we have. So we pass around lists of Purch Ord Prods.
+                            foreach (string UnCutIDSub in rtrigger_purchOrd_dw.Value.Select(x => x.KEYID.Split('_')[0] + "_" + x.KEYID.Split('_')[1]).Distinct())
+                            {
+                                await ProcessTPODW(rtrigger_purchOrd_dw.Value.Where(x => x.KEYID.StartsWith(UnCutIDSub)).ToList(), UnCutIDSub);
+                            }
+                         }
+                         break;
+                    case ReceiptEnum.AwaitingTable:
+                        if (ReadAllAwaitingRowsFromAPI())
+                        {
+                            foreach (AwaitingPurchOrdDW.dbRow AwtRw in AllAwaitingPurchOrdDW)
+                            {
+                                UnCutID = AwtRw.KEYID;
+                                purchOrd_dw = await ReadPurchOrdFromDB();
+                                if (!purchOrd_dw.IsSuccess || purchOrd_dw.Value.Count() == 0 || !purchOrd_dw.Value[0].KEYID.Contains("_"))
+                                    continue;
+                                string UnCutKeyID = purchOrd_dw.Value[0].SITE_NO + "_" + purchOrd_dw.Value[0].KEYID.Split("_")[1];
+                                await ProcessTPODW(new List<TRIGGER_PURCH_ORD_PROD_DW> { new TRIGGER_PURCH_ORD_PROD_DW { KEYID = UnCutKeyID } }, UnCutKeyID);
+                                // if successful delete from awaiting table?
+                            }
+                        }
+                        break;
                 }
             }
 
-            Result<List<PURCH_ORD_PROD_DW>> purchOrd_dw = null;
-            private async Task ProcessTPODW(List<TRIGGER_PURCH_ORD_PROD_DW> my_trigger_records, string UnCutIDSub)
+            DateTime now = DateTime.MinValue;
+            List<PURCH_ORD_PROD_DW> allrecp = new List<PURCH_ORD_PROD_DW>();
+            public Result<List<PURCH_ORD_PROD_DW>> purchOrd_dw = null;
+            List<TRIGGER_PURCH_ORD_PROD_DW> my_trigger_records = null;
+            private async Task ProcessTPODW(List<TRIGGER_PURCH_ORD_PROD_DW> in_my_trigger_records, string UnCutIDSub)
             {
+                my_trigger_records = in_my_trigger_records;
                 CanDeleteTriggerRecord = true;
                 bool CanProcessTriggerRecord = true;
+                now = DateTime.Now;
 
                 UnCutID = UnCutIDSub;
 
@@ -119,33 +200,71 @@ x.KEYID.Contains("VPO-A-28742")
                 // Can Process trigger record
                 if (CanProcess())
                 {
-                    if (await ReadEarlyWHDRecords())
+                    if (await ReadEarlyPurchRecord())
                     {
-                        if (true)//IsReceiptReadyToProcess())
+                        if (await HasNoTransactionXref())
                         {
-                            if (DoTranslations())
+                            if (IsReceiptReadyToProcessPurch())
                             {
-                                if (ReadFromAPI())
+                                if (await ReadEarlyStockRecord())
                                 {
-                                    if (await ProcessRecord())
+                                    if (IsReceiptReadyToProcessStock())
                                     {
-                                        ProcessedSuccessfully = true;
-                                        SaveFunction();
+                                        if (DoTranslations())
+                                        {
+                                            if (ReadFromAPI())
+                                            {
+                                                if (await ProcessRecord())
+                                                {
+                                                    //if (!genExcel)
+                                                    {
+                                                       //if (await Cost_Receipt())
+                                                       // {
+                                                            ProcessedSuccessfully = true;
+                                                            SaveFunction();
+                                                       // }
+                                                       // else
+                                                       //     ReceiptsThatDidntComplete.Add((UnCutIDSub, failedErrorMessage));
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
+                                    else if (!genExcel && ReadAwaitingRowsFromAPI())
+                                    {
+                                        if (PutInAwaitingDbTable())
+                                            CanDeleteTriggerRecord = true;
+                                    }
+                                    else
+                                        ReceiptsThatDidntComplete.Add((UnCutIDSub, failedErrorMessage));
                                 }
+                                else
+                                    ReceiptsThatDidntComplete.Add((UnCutIDSub, failedErrorMessage));
                             }
+                            else if (!genExcel && ReadAwaitingRowsFromAPI())
+                            {
+                                if (PutInAwaitingDbTable())
+                                    CanDeleteTriggerRecord = true;
+                            }
+                            else
+                                ReceiptsThatDidntComplete.Add((UnCutIDSub, failedErrorMessage));
                         }
                         else
                         {
-                            CanDeleteTriggerRecord = false;
+                            ReceiptsThatDidntComplete.Add((UnCutIDSub, failedErrorMessage));
+                            // here we have already processed a transaction with this receipt so we're just going to delete it
+                            CanDeleteTriggerRecord = true;
                         }
                     }
                 }
                 else
+                {
+                    ReceiptsThatDidntComplete.Add((UnCutIDSub, failedErrorMessage));
                     CanProcessTriggerRecord = false;
+                }
 
                 CanDeleteTriggerRecord = false;
-                if (CanDeleteTriggerRecord)
+                if (CanDeleteTriggerRecord && !genExcel)
                 {
                     // Delete trigger record
                     Result<int> deleted_trigger = await Paperless_DB.TRIGGER_PURCH_ORD_PROD_DW_DeleteList(my_trigger_records);
@@ -153,16 +272,111 @@ x.KEYID.Contains("VPO-A-28742")
 
                 Console.WriteLine(UnCutID + " : " + ProcessedSuccessfully);
             }
+
+            private bool PutInAwaitingDbTable()
+            {
+                AwaitingPurchOrdDW APO = new AwaitingPurchOrdDW();
+                APO.CalledFrom = GS.selfName;
+                APO.ChangedTime = DateTime.Now;
+                if (CurrentAwaitingPurchOrdDW.Count() == 1)
+                {
+                    CurrentAwaitingPurchOrdDW[0].LastUpdatedDate = APO.ChangedTime;
+                    APO.dbRow_instance = CurrentAwaitingPurchOrdDW[0];
+                    return CAPI.SaveToAPI(APO, "/api/AwaitingPurchOrdDWSave");
+                }
+                else
+                {
+                    AwaitingPurchOrdDW.dbRow AwtPO = new AwaitingPurchOrdDW.dbRow();
+                    AwtPO.ID = 0;
+                    AwtPO.InsertedDate = APO.ChangedTime;
+                    AwtPO.LastUpdatedDate = null;
+                    AwtPO.KEYID = UnCutID;
+                    APO.dbRow_instance = AwtPO;
+
+                    return CAPI.SaveToAPI(APO, "/api/AwaitingPurchOrdDWSave");
+                }
+            }
+            List<AwaitingPurchOrdDW.dbRow> CurrentAwaitingPurchOrdDW;
+            private bool ReadAwaitingRowsFromAPI()
+            {
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new wbm_common.DataObjects.AwaitingPurchOrdDW.Search
+                {
+                    KEYID = UnCutID,
+                    SearchMode = wbm_common.DataObjects.AwaitingPurchOrdDW.Search.SearchModeType.KeyID
+                });
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "AwaitingPurchOrdDWSearch");
+                if (response == null)
+                {
+
+                    logger.Error("receipt ReadAwaitingRowsFromAPI KEYID returned error: " + UnCutID);
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        CurrentAwaitingPurchOrdDW = JsonConvert.DeserializeObject<List<AwaitingPurchOrdDW.dbRow>>(response);
+                        if (CurrentAwaitingPurchOrdDW.Count() > 1)
+                        {
+                            logger.Error("receipt ReadAwaitingRowsFromAPI should only have one row in the database, returned "
+                                + CurrentAwaitingPurchOrdDW.Count().ToString() + " rows");
+                            return false;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("receipt ReadAwaitingRowsFromAPI " + ex);
+                        return false;
+                    }
+                }
+                return true;
+            }
+            List<AwaitingPurchOrdDW.dbRow> AllAwaitingPurchOrdDW;
+            private bool ReadAllAwaitingRowsFromAPI()
+            {
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new wbm_common.DataObjects.AwaitingPurchOrdDW.Search
+                {
+                    SearchMode = wbm_common.DataObjects.AwaitingPurchOrdDW.Search.SearchModeType.Undefined
+                });
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "AwaitingPurchOrdDWSearch");
+                if (response == null)
+                {
+                    logger.Error("receipt ReadAllAwaitingRowsFromAPI returned error");
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        AllAwaitingPurchOrdDW = JsonConvert.DeserializeObject<List<AwaitingPurchOrdDW.dbRow>>(response);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("receipt ReadAllAwaitingRowsFromAPI " + ex);
+                        return false;
+                    }
+                }
+                return true;
+            }
+
             private async Task<bool> ProcessRecord()
             {
-                // We've read the PICK.HEAD record; need to create Receipt data holder and read in other required data
-                CurrentRdh.ListPurchOrdProdDWs = purchOrd_dw.Value;
-
                 if (await GatherData())
-                    return CurrentRdh.ProcessReceipt();
-                else
-                    return false;
+                {
+                    SetOwnerFlags_ForRDH();
+
+                    if (CurrentRdh.ProcessReceipt())
+                        return true;
+                    else
+                    {
+                        ReceiptsThatDidntComplete.Add((UnCutID, CurrentRdh.failedErrorMessage));
+                        return false;
+                    }
+                }
+                ReceiptsThatDidntComplete.Add((UnCutID, "Couldn't read rest of database rows from API, " + failedErrorMessage));
+                return false;
             }
+            private string failedErrorMessage = "";
 
             private async Task<bool> GatherData()
             {
@@ -172,9 +386,26 @@ x.KEYID.Contains("VPO-A-28742")
                 if (!await List_DbTrans())
                     rtnVal = false;
 
+                if (!await List_Conts())
+                    rtnVal = false;
+
+                if (!await List_Pallet_AtInsert())
+                    rtnVal = false;
+
                 // WBM Tables
                 if (!await List_WBM_Stock())
                     rtnVal = false;
+
+                if (oneValue)
+                {
+                    CurrentOwner_dbRow = wbm_api.GetOwner_dbRow(CurrentOwnerID);
+
+                    if (!await List_ActionRateCode())
+                        rtnVal = false;
+
+                    if (!await List_DevanLookup())
+                        rtnVal = false;
+                }
 
                 if (LoadOwnerDataRequired)
                 {
@@ -189,9 +420,6 @@ x.KEYID.Contains("VPO-A-28742")
                     if (!await List_StockRateCategory())
                         rtnVal = false;
 
-                    if (!await List_ProcessingRule())
-                        rtnVal = false;
-
                     if (!await List_DevanLookup())
                         rtnVal = false;
 
@@ -201,7 +429,7 @@ x.KEYID.Contains("VPO-A-28742")
                     if (!await List_ContainerLift())
                         rtnVal = false;
 
-                    if (!await List_RateCollection())
+                    if (!await List_ContainerUnLoadType())
                         rtnVal = false;
 
                     if (!await List_RateCode())
@@ -214,27 +442,64 @@ x.KEYID.Contains("VPO-A-28742")
                         LoadOwnerDataRequired = false;
                 }
 
+                if (!await List_ProcessingRule())
+                    rtnVal = false;
+
+                if (!await List_RateCollection())
+                    rtnVal = false;
+
+                if (ListCustomOptions == null)
+                    if (!await List_CustomOptions())
+                        rtnVal = false;
+
+                if (ListCustomOptions == null)
+                    if (!await List_CustomOptions())
+                        rtnVal = false;
+
+                if (ListRateFunction == null)
+                    if (!await List_RateFunction())
+                        rtnVal = false;
+
                 CurrentRdh.ListActionRateCode = ListActionRateCode;
-                CurrentRdh.ListZoneProcessing = ListZoneProcessing;
-                CurrentRdh.ListStockRateCategory = ListStockRateCategory;
-                CurrentRdh.ListProcessingRule = ListProcessingRule;
                 CurrentRdh.ListDevanLookup = ListDevanLookup;
+                CurrentRdh.DictRateFunctionSortOrder = DictRateFunctionSortOrder;
                 CurrentRdh.ListContainerHeavyLift = ListContainerHeavyLift;
                 CurrentRdh.ListContainerLift = ListContainerLift;
+                CurrentRdh.ListContainerUnLoadType = ListContainerUnLoadType;
+                CurrentRdh.ListProcessingRule = ListProcessingRule;
+                CurrentRdh.ListRateCollection = ListRateCollection;
+                CurrentRdh.ListStockRateCategory = ListStockRateCategory;
+                CurrentRdh.ListZoneProcessing = ListZoneProcessing;
 
                 return rtnVal;
             }
 
             private async Task<bool> List_StockMove()
             {
-                Result<List<STOCK_MOVE_DW>> stockmove_dw = null;
-
-                stockmove_dw = await Paperless_DB.STOCK_MOVE_DW_ListByInvNoStartsWith(CurrentReceiptNumber);
+                Result<List<STOCK_MOVE_DW>> stockmove_dw = await Paperless_DB.STOCK_MOVE_DW_ListByInvNoOrOrdNo(CurrentReceiptNumber);
 
                 if (stockmove_dw.IsSuccess)
                     CurrentRdh.ListStockMoveDW = stockmove_dw.Value;
 
                 return stockmove_dw.IsSuccess;
+            }
+
+            Result<List<PALLET_DW>> pallet_dw = null;
+            private async Task<bool> List_Pallet()
+            {
+                pallet_dw = await Paperless_DB.PALLET_DW_ListBySuppOrdNo(CurrentReceiptNumber, Site);
+                return pallet_dw.IsSuccess;
+            }
+
+            Result<List<WBM_PALLET_DW_ASATINSERT>> pallet_dw_atinserts = null;
+            private async Task<bool> List_Pallet_AtInsert()
+            {
+                pallet_dw_atinserts = await Paperless_DB.WBM_PALLET_DW_ASASINSERT_ListByListPALNO(CurrentRdh.ListPALNO, Site);
+
+                if (pallet_dw_atinserts.IsSuccess)
+                    CurrentRdh.ListPalletAsInsert = pallet_dw_atinserts.Value;
+
+                return pallet_dw_atinserts.IsSuccess;
             }
 
             private async Task<bool> List_DbTrans()
@@ -248,8 +513,61 @@ x.KEYID.Contains("VPO-A-28742")
 
                 return dbTrans.IsSuccess;
             }
+            private async Task<bool> List_Conts()
+            {
+                Result<List<CONTAINER_DW>> dbConts = null;
+                CurrentRdh.ListConts = CurrentRdh.ListPurchOrdProdDWs.Where(x => x.CONTAINER_NO != null && x.CONTAINER_NO != "")
+                    .Select(x => x.CONTAINER_NO).Distinct().ToList();
+
+                dbConts = await Paperless_DB.CONTAINER_DW_ListByListContainer(CurrentRdh.ListConts);
+
+                if (dbConts.IsSuccess)
+                    CurrentRdh.ListDBConts = dbConts.Value;
+
+                return dbConts.IsSuccess;
+            }
 
             string response;
+
+            private async Task<bool> HasNoTransactionXref()
+            {
+                PaperlessTransactionXref.dbRow PaperlessTransactionXrefRow = null;
+                PaperlessTransactionXref.Search so = new PaperlessTransactionXref.Search();
+                so.SearchMode = PaperlessTransactionXref.Search.SearchModeType.PaperlessKeyID;
+                so.PaperlessKeyID = UnCutID;
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "PaperlessTransactionXrefSearch");
+                if (response == null)
+                {
+                    failedErrorMessage = "Receipt PaperlessTransactionXref returned no response";
+                    logger.Error(failedErrorMessage);
+
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        List<PaperlessTransactionXref.dbRow> ListPaperlessTransactionXref = JsonConvert.DeserializeObject<List<PaperlessTransactionXref.dbRow>>(response);
+
+                        if (ListPaperlessTransactionXref != null && ListPaperlessTransactionXref.Count > 0)
+                        {
+                            failedErrorMessage = "Already has a transaction";
+                            return false;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Receipt Get_PaperlessTransactionXref " + ex;
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                }
+                return true;
+            }
 
             private async Task<bool> List_WBM_Stock()
             {
@@ -262,7 +580,9 @@ x.KEYID.Contains("VPO-A-28742")
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "StockSearch");
                 if (response == null)
                 {
-                    logger.Error("Receipt StockSearch returned no response");
+                    failedErrorMessage = "Receipt Stocksearch returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -277,17 +597,17 @@ x.KEYID.Contains("VPO-A-28742")
                         if (CurrentRdh.ListSKU.Count() != CurrentRdh.ListSKU.Count())
                         {
                             var missingSKUs = CurrentRdh.ListSKU.Except(CurrentRdh.ListStock.Select(x => x.ProductCode)).ToList();
-                            logger.Error("Receipt StockSearch missing SKUs: " + string.Join(", ", missingSKUs));
+
+                            failedErrorMessage = "Receipt StockSearch missing SKUs: " + string.Join(", ", missingSKUs);
+                            logger.Error(failedErrorMessage);
                             return false;
-                        }
-                        else
-                        {
-                            int i = 1;
                         }
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Receipt List_WBM_Stock " + ex);
+                        failedErrorMessage = "Receipt List_WBM_Stock " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
@@ -301,11 +621,18 @@ x.KEYID.Contains("VPO-A-28742")
                 so.SearchMode = ActionRateCode.Search.SearchModeType.SingleOwner;
 
                 string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+                if (oneValue && ListActionRateCode != null && ListActionRateCode.Count() > 0)
+                {
+                    ListActionRateCode = ListActionRateCode.Where(x => x.OwnerID == CurrentOwnerID || x.OwnerID == 0).OrderBy(arc => arc.OwnerID).ThenBy(arc => arc.SiteID).ToList();
+                    return true;
+                }
 
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "ActionRateCodeSearch");
                 if (response == null)
                 {
-                    logger.Error("Receipt ActionRateCode returned no response");
+                    failedErrorMessage = "Receipt ActionRateCode returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -317,24 +644,45 @@ x.KEYID.Contains("VPO-A-28742")
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Owner List_ActionRateCode " + ex);
+                        failedErrorMessage = "Receipt ListActionRateCode " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
                 return true;
             }
+            private int lastRtCllDfnID = 0;
             private async Task<bool> List_RateCollection()
             {
+                if (CurrentOwner_dbRow == null)
+                    return false;
                 RateCollection.Search so = new RateCollection.Search();
-                so.ListRateCollectionDefnID = new List<int> { 1 };
+                so.ListRateCollectionDefnID = new List<int> { CurrentOwner_dbRow.CurrentRateCollectionDefnID };
+
+                // Check for a change in RateCollectionDefnID based on dates.
+
+                if (purchOrd_dw.Value.Any(x => x.DATE_DEL != null) && CurrentOwner_dbRow.DateOfChange != null && purchOrd_dw.Value.First(x => x.DATE_DEL != null).DATE_DEL > CurrentOwner_dbRow.DateOfChange)
+                    so.ListRateCollectionDefnID = new List<int> { CurrentOwner_dbRow.NewRateCollectionDefnID };
                 so.SearchMode = RateCollection.Search.SearchModeType.SingleRateCollectionDefnID;
 
+                // If the colection we already have are the same no need to fetch again
+
+                if (lastRtCllDfnID == so.ListRateCollectionDefnID[0])
+                    return true;
+                if (oneValue && ListRateCollection != null && ListRateCollection.Count() > 0)
+                {
+                    ListRateCollection = ListRateCollection.Where(x => x.RateCollectionDefnID == so.ListRateCollectionDefnID[0]).ToList();
+                    return true;
+                }
                 string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
 
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "RateCollectionSearch");
                 if (response == null)
                 {
-                    logger.Error("Order RateCollection returned no response");
+                    failedErrorMessage = "Receipt RateCollection returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -342,10 +690,13 @@ x.KEYID.Contains("VPO-A-28742")
                     try
                     {
                         ListRateCollection = JsonConvert.DeserializeObject<List<RateCollection.dbRow>>(response);
+                        lastRtCllDfnID = so.ListRateCollectionDefnID[0];
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Owner List_RateCollection " + ex);
+                        failedErrorMessage = "Receipt ListRateCollection " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
@@ -362,7 +713,9 @@ x.KEYID.Contains("VPO-A-28742")
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "RateCodeSearch");
                 if (response == null)
                 {
-                    logger.Error("Order RateCode returned no response");
+                    failedErrorMessage = "Receipt RateCode returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -373,7 +726,9 @@ x.KEYID.Contains("VPO-A-28742")
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Owner List_RateCode " + ex);
+                        failedErrorMessage = "Receipt ListRateCode" + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
@@ -390,7 +745,9 @@ x.KEYID.Contains("VPO-A-28742")
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "TableRateSearch");
                 if (response == null)
                 {
-                    logger.Error("Order TableRate returned no response");
+                    failedErrorMessage = "Receipt TableRate returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -401,7 +758,9 @@ x.KEYID.Contains("VPO-A-28742")
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("Owner TableRate " + ex);
+                        failedErrorMessage = "Receipt ListTableRate " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
@@ -418,7 +777,9 @@ x.KEYID.Contains("VPO-A-28742")
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "ZoneProcessingSearch");
                 if (response == null)
                 {
-                    logger.Error("Receipt ZoneProcessing returned no response");
+                    failedErrorMessage = "Receipt ZoneProcessing returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -429,7 +790,9 @@ x.KEYID.Contains("VPO-A-28742")
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("List_ZoneProcessing " + ex);
+                        failedErrorMessage = "Receipt ListZoneProcessing " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
@@ -446,7 +809,9 @@ x.KEYID.Contains("VPO-A-28742")
                 response = CAPI.FetchFromAPIWithKeyID(jsonString, "StockRateCategorySearch");
                 if (response == null)
                 {
-                    logger.Error("Receipt StockRateCategory returned no response");
+                    failedErrorMessage = "Receipt StockRateCategory returned no response";
+                    logger.Error(failedErrorMessage);
+
                     return false;
                 }
                 else
@@ -457,48 +822,60 @@ x.KEYID.Contains("VPO-A-28742")
                     }
                     catch (Exception ex)
                     {
-                        logger.Error("List_StockRateCategory " + ex);
+                        failedErrorMessage = "Receipt ListStockRateCategory " + ex;
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                 }
                 return true;
             }
 
+            private int lastPrDfnID = 0;
             private async Task<bool> List_ProcessingRule()
             {
-                if (CurrentOwner_dbRow != null)
+                if (CurrentOwner_dbRow == null)
+                    return false;
+                ProcessingRule.Search so = new ProcessingRule.Search();
+                so.SearchMode = ProcessingRule.Search.SearchModeType.ProcessingRuleDefnID;
+                so.ProcessingRuleDefnID = CurrentOwner_dbRow.CurrentProcessingRuleDefnID;
+                if (purchOrd_dw.Value.Any(x => x.DATE_DEL != null) && CurrentOwner_dbRow.DateOfChange != null && purchOrd_dw.Value.First(x => x.DATE_DEL != null).DATE_DEL > CurrentOwner_dbRow.DateOfChange)
+                    so.ProcessingRuleDefnID = CurrentOwner_dbRow.NewProcessingRuleDefnID;
+                if (lastPrDfnID == so.ProcessingRuleDefnID)
+                    return true;
+                if (oneValue && ListProcessingRule != null && ListProcessingRule.Count() > 0)
                 {
-                    ProcessingRule.Search so = new ProcessingRule.Search();
-                    so.SearchMode = ProcessingRule.Search.SearchModeType.ProcessingRuleDefnID;
-                    so.ProcessingRuleDefnID = CurrentOwner_dbRow.CurrentProcessingRuleDefnID;
-
-                    string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
-
-                    response = CAPI.FetchFromAPIWithKeyID(jsonString, "ProcessingRuleSearch");
-                    if (response == null)
-                    {
-                        logger.Error("Receipt ProcessingRuleSearch returned no response");
-                        return false;
-                    }
-                    else
-                    {
-                        try
-                        {
-                            ListProcessingRule = JsonConvert.DeserializeObject<List<ProcessingRule.dbRow>>(response);
-
-                            // Only want paperless Receipt process
-                            ListProcessingRule = ListProcessingRule.Where(pr => pr.ProcessCategoryID == 2).ToList();
-
-                        }
-                        catch (Exception ex)
-                        {
-                            logger.Error("Receipt ListPriorityReceipt " + ex);
-                            return false;
-                        }
-                    }
+                    ListProcessingRule = ListProcessingRule.Where(x => x.ProcessingRuleDefnID == so.ProcessingRuleDefnID && x.ProcessCategoryID == 2).OrderBy(pr => pr.SortOrder).ToList();
                     return true;
                 }
-                return false;
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "ProcessingRuleSearch");
+                if (response == null)
+                {
+                    failedErrorMessage = "Receipt ProcessingRuleSearch returned no response";
+                    logger.Error("Receipt ProcessingRuleSearch returned no response");
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        ListProcessingRule = JsonConvert.DeserializeObject<List<ProcessingRule.dbRow>>(response);
+
+                        // Only want paperless Receipt process
+                        ListProcessingRule = ListProcessingRule.Where(pr => pr.ProcessCategoryID == 2).OrderBy(pr => pr.SortOrder).ToList();
+                        lastPrDfnID = so.ProcessingRuleDefnID;
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Receipt List_ProcessingRule " + ex;
+                        logger.Error("Receipt List_ProcessingRule " + ex);
+                        return false;
+                    }
+                }
+                return true;
             }
 
             private async Task<bool> List_DevanLookup()
@@ -507,13 +884,20 @@ x.KEYID.Contains("VPO-A-28742")
                 {
                     DevanLookup.Search so = new DevanLookup.Search();
                     so.SearchMode = DevanLookup.Search.SearchModeType.AllRecords;
+                    if (oneValue && ListDevanLookup != null && ListDevanLookup.Count() > 0)
+                    {
+                        ListDevanLookup = ListDevanLookup.Where(pr => pr.OwnerID == CurrentOwner_dbRow.ID).ToList();
+                        return true;
+                    }
 
                     string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
 
                     response = CAPI.FetchFromAPIWithKeyID(jsonString, "DevanLookupSearch");
                     if (response == null)
                     {
-                        logger.Error("Receipt DevanLookupSearch returned no response");
+                        failedErrorMessage = "Receipt DevanLookupSearch returned no response";
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                     else
@@ -524,11 +908,14 @@ x.KEYID.Contains("VPO-A-28742")
 
                             // Only want paperless Receipt process
                             ListDevanLookup = ListDevanLookup.Where(pr => pr.OwnerID == CurrentOwner_dbRow.ID).ToList();
-
+                            if (ListDevanLookup.Count() == 0)
+                                return false;
                         }
                         catch (Exception ex)
                         {
-                            logger.Error("Receipt List_DevanLookup " + ex);
+                            failedErrorMessage = "Receipt List_DevanLookup" + ex;
+                            logger.Error(failedErrorMessage);
+
                             return false;
                         }
                     }
@@ -536,6 +923,8 @@ x.KEYID.Contains("VPO-A-28742")
                 }
                 return false;
             }
+
+
 
             private async Task<bool> List_ContainerHeavyLift()
             {
@@ -551,7 +940,9 @@ x.KEYID.Contains("VPO-A-28742")
                     response = CAPI.FetchFromAPIWithKeyID(jsonString, "ContainerHeavyLiftSearch");
                     if (response == null)
                     {
-                        logger.Error("Receipt ContainerHeavyLiftSearch returned no response");
+                        failedErrorMessage = "Receipt ContainerHeavyLiftSearch returned no response";
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                     else
@@ -562,7 +953,9 @@ x.KEYID.Contains("VPO-A-28742")
                         }
                         catch (Exception ex)
                         {
-                            logger.Error("Receipt List_ContainerHeavyLift " + ex);
+                            failedErrorMessage = "Receipt List_ContainerHeavyLift" + ex;
+                            logger.Error(failedErrorMessage);
+
                             return false;
                         }
                     }
@@ -585,7 +978,9 @@ x.KEYID.Contains("VPO-A-28742")
                     response = CAPI.FetchFromAPIWithKeyID(jsonString, "ContainerLiftSearch");
                     if (response == null)
                     {
-                        logger.Error("Receipt ContainerLiftSearch returned no response");
+                        failedErrorMessage = "Receipt ContainerLiftSearch returned no response";
+                        logger.Error(failedErrorMessage);
+
                         return false;
                     }
                     else
@@ -596,7 +991,9 @@ x.KEYID.Contains("VPO-A-28742")
                         }
                         catch (Exception ex)
                         {
-                            logger.Error("Receipt List_ContainerLift " + ex);
+                            failedErrorMessage = "Receipt List_ContainerLift" + ex;
+                            logger.Error(failedErrorMessage);
+
                             return false;
                         }
                     }
@@ -605,31 +1002,204 @@ x.KEYID.Contains("VPO-A-28742")
                 return false;
             }
 
+            private async Task<bool> List_ContainerUnLoadType()
+            {
+                if (CurrentOwner_dbRow != null)
+                {
+                    ContainerUnLoadType.Search so = new ContainerUnLoadType.Search();
+                    so.SearchMode = ContainerUnLoadType.Search.SearchModeType.AllRecords;
+
+                    string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                    response = CAPI.FetchFromAPIWithKeyID(jsonString, "ContainerUnLoadTypeSearch");
+                    if (response == null)
+                    {
+                        failedErrorMessage = "Receipt ContainerUnLoadTypeSearch returned no response";
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            ListContainerUnLoadType = JsonConvert.DeserializeObject<List<ContainerUnLoadType.dbRow>>(response);
+                        }
+                        catch (Exception ex)
+                        {
+                            failedErrorMessage = "Receipt List_ContainerUnLoadType" + ex;
+                            logger.Error(failedErrorMessage);
+
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                return false;
+            }
+
+            private async Task<bool> List_CustomOptions()
+            {
+                CustomOptions.Search so = new CustomOptions.Search();
+                so.SearchMode = CustomOptions.Search.SearchModeType.AllNoExtended;
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "CustomOptionsSearch");
+                if (response == null)
+                {
+                    failedErrorMessage = "Order CustomOptions returned no response";
+                    logger.Error(failedErrorMessage);
+
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        ListCustomOptions = JsonConvert.DeserializeObject<List<CustomOptions.dbRow>>(response);
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Order ListCustomOptions " + ex;
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            private async Task<bool> List_RateFunction()
+            {
+                RateFunction.Search so = new RateFunction.Search();
+                so.SearchMode = RateFunction.Search.SearchModeType.AllRecords;
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(so);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "RateFunctionSearch");
+                if (response == null)
+                {
+                    failedErrorMessage = "Order RateFunction returned no response";
+                    logger.Error(failedErrorMessage);
+
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        ListRateFunction = JsonConvert.DeserializeObject<List<RateFunction.dbRow>>(response);
+
+                        foreach (RateFunction.dbRow rfRow in ListRateFunction)
+                        {
+                            if (!DictRateFunctionSortOrder.ContainsKey(rfRow.ID))
+                                DictRateFunctionSortOrder.Add(rfRow.ID, rfRow.SortOrder);
+                        }
+
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Order ListRateFunction " + ex;
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+
+            private async Task<bool> Cost_Receipt()
+            {
+                Transaction_Costing tc =new Transaction_Costing();
+                tc.thRow = CurrentRdh.TransactionHolder.TransactionHeader_Row;
+                tc.ListTransactionDetail_Costing = new List<Transaction_Costing.TransactionDetail_Costing>();
+
+                Transaction_Costing.TransactionDetail_Costing tdc;
+                foreach (TransactionDetail.dbRow td in CurrentRdh.TransactionHolder.ListTransactionDetail)
+                {
+                    tdc = new Transaction_Costing.TransactionDetail_Costing();
+                    tdc.tdRow = td;
+                    tc.ListTransactionDetail_Costing.Add(tdc);
+                }
+
+                Transaction_CostingHolder sendtch = new Transaction_CostingHolder(tc);
+                Transaction_CostingHolder returntch = null;
+
+                string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(sendtch);
+
+                response = CAPI.FetchFromAPIWithKeyID(jsonString, "TransactionCostingCost");
+                if (response == null)
+                {
+                    failedErrorMessage = "Receipt TransactionCostingCost returned no response";
+                    logger.Error(failedErrorMessage);
+
+                    return false;
+                }
+                else
+                {
+                    try
+                    {
+                        returntch = JsonConvert.DeserializeObject<Transaction_CostingHolder>(response);
+                    }
+                    catch (Exception ex)
+                    {
+                        failedErrorMessage = "Receipt TransactionCostingCost deserialise " + ex;
+                        logger.Error(failedErrorMessage);
+                        return false;
+                    }
+
+                    // only here if successful deserialise
+                    if (returntch.CostedOK == true)
+                    {
+                        if (returntch.ListTransactionCosting[0].CostedOK == false)
+                        {
+                            failedErrorMessage = "Receipt TransactionCostingCost returned CostedOK = false";
+                            logger.Error(failedErrorMessage);
+
+                            return false;
+                        }
+                        else
+                        {
+                            ProcessReturnCosting(returntch.ListTransactionCosting[0]);
+                        }
+                    }
+                    else
+                    {
+                        failedErrorMessage = "Receipt TransactionCostingCost returned no costing records";
+                        logger.Error(failedErrorMessage);
+
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            private void ProcessReturnCosting(wbm_common.NonDatabaseObjects.Transaction_Costing tc)
+            {
+                CurrentRdh.TransactionHolder.TransactionHeader_Row = tc.thRow;
+                CurrentRdh.TransactionHolder.ListTransactionDetail.Clear();
+                foreach (Transaction_Costing.TransactionDetail_Costing tdc in tc.ListTransactionDetail_Costing)
+                {
+                    TransactionDetail.dbRow td = tdc.tdRow;
+                    CurrentRdh.TransactionHolder.ListTransactionDetail.Add(td);
+                }
+            }
+
             private bool SaveFunction()
             {
-                ListTrans.Add(new WBM_BackgroundProcessor.Models.Excel.TransExcel.Trans(CurrentRdh.TransactionHeader, CurrentRdh.ListTransactionDetail));
+                allrecp.AddRange(CurrentRdh.ListPurchOrdProdDWs);
+                ListTrans.Add(new WBM_BackgroundProcessor.Models.Excel.TransExcel.Trans(CurrentRdh.TransactionHolder.TransactionHeader_Row, CurrentRdh.TransactionHolder.ListTransactionDetail, CurrentRdh.TransactionHolder.ListTransactionException, UnCutID));
                 ReceiptCount++;
 
                 try
                 {
-                    //if (CurrentCarAdd.dbRow_instance.ID == 0)
-                    //{
-                    //    SaveAPIFunctionCall();
-                    //}
-                    //else if (isCarrierDifferent())
-                    //{
-                    //    // Only update if something has changed to avoid unnecessary API calls
-                    //    SaveAPIFunctionCall();
-                    //}
-                    //else
-                    //{
-                    //    // No changes, so can delete trigger record but don't need to call API
-                    //    CanDeleteTriggerRecord = true;
-                    //}
+                    //SaveAPIFunctionCall();
                 }
                 catch (Exception ex)
                 {
-                    logger.Error("Carrier SaveFunction " + ex);
+                    logger.Error("Receipt SaveFunction " + ex);
                     return false;
                 }
 
@@ -642,7 +1212,7 @@ x.KEYID.Contains("VPO-A-28742")
                 return true;
             }
 
-            private async Task<bool> ReadEarlyWHDRecords()
+            private async Task<bool> ReadEarlyPurchRecord()
             {
                 purchOrd_dw = await ReadPurchOrdFromDB();
                 if (purchOrd_dw.IsSuccess && purchOrd_dw.Value.Count() == 0)
@@ -650,24 +1220,43 @@ x.KEYID.Contains("VPO-A-28742")
                     CanDeleteTriggerRecord = true;
                     return false;
                 }
-                // this is needed earlier than orders so put it here
-                CurrentRdh = new ReceiptDataHolder(CurrentCompanyID, CurrentSiteID, CurrentOwnerID);
+                // this is needed earlier so put it here
+                CurrentRdh = new ReceiptDataHolder(CurrentCompanyID, CurrentSiteID, CurrentOwnerID, Owner);
+                if (purchOrd_dw.IsSuccess && purchOrd_dw.Value.Count() > 0)
+                {
+                    CurrentRdh.ListPurchOrdProdDWs = purchOrd_dw.Value;
+                    CurrentRdh.setPurchOrdProdDWWithDate();
+                }
                 CurrentRdh.UnCutID = UnCutID;
+                CurrentRdh.addDebug = genExcel || oneValue;
+
+                return purchOrd_dw.IsSuccess && purchOrd_dw.Value.Count() > 0;
+            }
+
+            private async Task<bool> ReadEarlyStockRecord()
+            {
                 if (!await List_StockMove())
                     return false;
 
-                return purchOrd_dw.IsSuccess && purchOrd_dw.Value.Count() > 0 && CurrentRdh.CheckInPutawayPass();
+                if (!await List_Pallet())
+                    return false;
+
+                if (LoadOwnerDataRequired && !await List_ZoneProcessing())
+                    return false;
+                CurrentRdh.ListZoneProcessing = ListZoneProcessing;
+
+                return true;
             }
 
             private void SaveAPIFunctionCall()
             {
-                //CurrentCarAdd.CalledFrom = GS.selfName;
-                //CurrentCarAdd.ChangedTime = now;
+                CurrentRdh.TransactionHolder.CalledFrom = GS.selfName;
+                CurrentRdh.TransactionHolder.ChangedTime = now;
 
-                //if (CAPI.SaveToAPI(CurrentCarAdd, "/api/CarrierSave"))
-                //    CanDeleteTriggerRecord = true;
-                //else
-                //    CanDeleteTriggerRecord = false; // error 
+                if (CAPI.SaveToAPI(CurrentRdh.TransactionHolder, "/api/TransactionHolderSave"))
+                    CanDeleteTriggerRecord = true;
+                else
+                    CanDeleteTriggerRecord = false; // error 
             }
 
             private bool ReadFromAPI()
@@ -679,13 +1268,65 @@ x.KEYID.Contains("VPO-A-28742")
                 return await Paperless_DB.PURCH_ORD_PROD_DW_ListByKeyID(UnCutID);
             }
 
-            private Boolean IsReceiptReadyToProcess()
+            private Boolean IsReceiptReadyToProcessPurch()
             {
-                if (purchOrd_dw.Value[0].DATE_RECV != null && purchOrd_dw.Value[0].PO_CLR_LOAD_FLG == "U")
+                // this is also required for it to be complete
+                if (purchOrd_dw.Value.Any(x => x.DATE_RECV != null && x.PO_CLR_LOAD_FLG == "U"))
                     return true;
-                else
-                    return false;
+                failedErrorMessage = "Not Ready";
+                return false;
             }
+
+            private Boolean IsReceiptReadyToProcessStock()
+            {
+                // This routine will check that the quanity of check.in matches with the quantity of put.away and full.rep. 
+                // This is done at item level
+                if (CurrentRdh.ClearLoadPutawayPass())
+                {
+                    // If all items are away, then we can proceed
+
+                    #region OldCode
+                    /*
+                    // The receipt information comes in parts so we test if it's all in if all the put aways, checkins and full replenishes in recieving zones matches the pallet table
+                    List<string> Relaventpalnosinstockmoves =
+                        CurrentRdh.ListStockMoveDW.Where(x => x.MOVE_TYPE == "PUT.AWAY" || x.MOVE_TYPE == "CHECK.IN"
+                        || (x.MOVE_TYPE == "FULL.REP"
+                        // this line just checks that we can find the site so we won't get a null reference, since there are a lot of VALID ones won't be found by our search
+                        && ListZoneProcessing.Any(y => y.ZoneNumber == x.FROM_ZONE && y.SiteID == wbm_api.GetSiteNumberCompanyID(x.SITE_NO).Item1)
+                        // now check it's receiving
+                        && ListZoneProcessing.First(y => y.ZoneNumber == x.FROM_ZONE && y.SiteID == wbm_api.GetSiteNumberCompanyID(x.SITE_NO).Item1).IsReceiving)
+                        ).Select(x => x.PAL_NO).Distinct().ToList();
+                    List<string> justPalNo = pallet_dw.Value.Select(x => x.PAL_NO).Distinct().ToList();
+                    // check the same pallet numbers are present in both lists
+                    if (Relaventpalnosinstockmoves.Where(x => !justPalNo.Contains(x)).Count() != 0
+                        || justPalNo.Where(x => !Relaventpalnosinstockmoves.Contains(x)).Count() != 0)
+                    {
+                        failedErrorMessage = "IsReceiptReadyToProcess failed pallet count check";
+                        return false;
+                    }
+                    */
+                    #endregion
+
+                    return true;
+                }
+                else
+                {
+                    failedErrorMessage = "ClearLoadPutawayPass failed - " + CurrentRdh.TotalClearLoad + " checkins to " + CurrentRdh.TotalPutawaysAndReplns + " putaways+replns";
+                    return false;
+                }
+            }
+
+            private void SetOwnerFlags_ForRDH()
+            {
+                if (CurrentOwnerID != CustomOptionsCurrentOwnerID)
+                {
+                    ListCustomOptionsForOwner = ListCustomOptions.Where(r => r.OwnerID == CurrentOwnerID || r.OwnerID == 0).ToList();
+                    CustomOptionsCurrentOwnerID = CurrentOwnerID;
+                }
+
+                CurrentRdh.ListCustomOptions = ListCustomOptionsForOwner;
+            }
+
 
             private Boolean CanProcess()
             {
@@ -740,6 +1381,8 @@ x.KEYID.Contains("VPO-A-28742")
                                 EmailHelper.SendEmail(UnCutID, Site, EmailHelper.IssueType.Site, "Receipt");
                             else if (OwnerFS == wbm_api.FieldState.NotFound)
                                 EmailHelper.SendEmail(UnCutID, Owner, EmailHelper.IssueType.Owner, "Receipt");
+
+                            failedErrorMessage = "site or owner not found";
                             return false;
                         }
                         else if (SiteFS == wbm_api.FieldState.Inactive || OwnerFS == wbm_api.FieldState.Inactive)
@@ -748,6 +1391,8 @@ x.KEYID.Contains("VPO-A-28742")
                             CanDeleteTriggerRecord = true;
                             PreviousCanDeleteTriggerRecord = true;
                             PreviousCanProcessTriggerRecord = false;
+
+                            failedErrorMessage = "site or owner inactive";
                             return false;
                         }
                         else
@@ -772,7 +1417,8 @@ x.KEYID.Contains("VPO-A-28742")
             private wbm_api.FieldState FindOwnerFS()
             {
                 PreviousOwner = Owner;
-                LoadOwnerDataRequired = true;
+                if (!oneValue)
+                    LoadOwnerDataRequired = true;
                 CurrentOwnerID = wbm_api.GetOwnerID(Owner);
                 if (CurrentOwnerID == 0) // site doesn't exist
                     return wbm_api.FieldState.NotFound;
@@ -804,13 +1450,15 @@ x.KEYID.Contains("VPO-A-28742")
                 tc.ListRateCode = ListRateCode;
                 tc.ProcessListTrans(ref ListTrans);
 
-                WBM_BackgroundProcessor.Models.Excel.TransExcel excelReport = new Models.Excel.TransExcel(ListTrans);
+                WBM_BackgroundProcessor.Models.Excel.TransExcel excelReport = new Models.Excel.TransExcel();
+                excelReport.ListTrans = ListTrans;
+                if (ExcelValues == null)
+                    excelReport.ExcelValues = new Dictionary<string, List<EERow>>();
+                excelReport.ValuesThatDidntComplete = ReceiptsThatDidntComplete;
 
                 await excelReport.GenerateExcel();
 
                 WBM_BackgroundProcessor.Helpers.general.debugWriteFile(excelReport.ms, "ReceiptExcel");
-
-
             }
         }
     }

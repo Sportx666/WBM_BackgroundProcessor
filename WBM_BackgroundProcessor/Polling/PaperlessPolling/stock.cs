@@ -1,10 +1,12 @@
-﻿using Newtonsoft.Json;
+﻿using Microsoft.EntityFrameworkCore.Metadata.Internal;
+using Newtonsoft.Json;
 using NLog;
 using NLog.Web;
 using WBM_BackgroundProcessor.DataLookups;
 using WBM_BackgroundProcessor.Models;
 using WBM_BackgroundProcessor.Models.Paperless_DB;
 using wbm_common.DataObjects;
+using wbm_common.NonDatabaseObjects;
 
 namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 {
@@ -30,7 +32,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
             List<Stock.dbRow> CurrentStockRow = null;
             Stock CurrentStock = null;
             Stock.dbRow Existing_dbRow = null;
-            List<string> ProductsToSkip = new List<string> { "HZLM_139", "HZLM_497" };
+            List<string> ProductsToSkip = new List<string> { "HZLM_139", "HZLM_497", "HZLM_138", "HZLM_G100" };
 
 
             public Paperless_DB.PaperlessDatabase Paperless_DB;
@@ -63,6 +65,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 CanDeleteTriggerRecord = false;
                 bool CanProcessTriggerRecord = true;
                 now = DateTime.Now;
+                StockPackageTypeAndStockID = (0, 0);
 
                 trigger_record = my_trigger_record;
 
@@ -74,9 +77,12 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                         {
                             if (ReadFromAPI())
                             {
-                                if (ProcessRecord())
+                                if (FindInners())
                                 {
-                                    SaveFunction();
+                                    if (ProcessRecord())
+                                    {
+                                        SaveFunction();
+                                    }
                                 }
                             }
                         }
@@ -91,6 +97,23 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     Result<int> deleted_trigger = await Paperless_DB.TRIGGER_STOCK_DW_Delete(my_trigger_record);
                 }
                 Console.WriteLine(trigger_record.KEYID + " : " + CanProcessTriggerRecord + " - " + CanDeleteTriggerRecord);
+            }
+
+            private (int, int) StockPackageTypeAndStockID = (0, 0);
+            private bool FindInners()
+            {
+                if (STOCK_DW.Value[0].PROD_TYPE == null || STOCK_DW.Value[0].PROD_TYPE == "")
+                {
+                    Console.WriteLine("Missing prod type for " + STOCK_DW.Value[0].KEYID);
+                    return true;
+                }
+                StockPackageTypeAndStockID = wbm_api.getStockPackageType(STOCK_DW.Value[0].PROD_TYPE);
+                if (StockPackageTypeAndStockID.Item1 == 0)
+                {
+                    Console.WriteLine("Missing prod type for " + STOCK_DW.Value[0].KEYID);
+                    return false;
+                }
+                return true;
             }
 
             private bool ProcessRecord()
@@ -128,6 +151,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 dbRow.PalletStorageTypeID = 0;
                 dbRow.StockRateCategoryID = 0;
                 dbRow.CategoryID = 0;
+                dbRow.LayerPickEligible = false;
                 dbRow.CreatedMethod = "WBM_CA_MCA";
                 dbRow.CreatedUserID = GS.selfUserID;
                 dbRow.CreatedDateTime = now;
@@ -179,6 +203,14 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 CurrentStock.dbRow_instance.Height = STOCK_DW.Value[0].PROD_HEIGHT ?? 0;
                 CurrentStock.dbRow_instance.Weight = STOCK_DW.Value[0].PROD_WEIGHT ?? 0;
                 CurrentStock.dbRow_instance.ItemsPerPallet = (int)(STOCK_DW.Value[0].PAL_QTY ?? 0);
+                CurrentStock.dbRow_instance.ItemsPerLayer = (int)(STOCK_DW.Value[0].LAYER_CARTONS ?? 0);
+                CurrentStock.dbRow_instance.StockTypeID = StockPackageTypeAndStockID.Item2;
+                if (StockPackageTypeAndStockID.Item1 > 1)
+                {
+                    CurrentStock.dbRow_instance.ItemsPerCarton = (int)(STOCK_DW.Value[0].CARTON_QTY ?? 0);
+                    if (StockPackageTypeAndStockID.Item1 > 2)
+                        CurrentStock.dbRow_instance.ItemsPerInner = (int)(STOCK_DW.Value[0].BU2_QTY ?? 0);
+                }
             }
 
             private bool DoTranslations()
@@ -218,11 +250,16 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     || dbRow.SiteID != Existing_dbRow.SiteID
                     || dbRow.ProductCode != Existing_dbRow.ProductCode
                     || dbRow.Description != Existing_dbRow.Description
-                    || dbRow.Length != Existing_dbRow.Length
-                    || dbRow.Width != Existing_dbRow.Width
-                    || dbRow.Height != Existing_dbRow.Height
-                    || dbRow.Weight != Existing_dbRow.Weight
-                    || dbRow.ItemsPerPallet != Existing_dbRow.ItemsPerPallet;
+                    || Math.Abs(dbRow.Length - Existing_dbRow.Length) > (decimal)0.005
+                    || Math.Abs(dbRow.Width - Existing_dbRow.Width) > (decimal)0.005
+                    || Math.Abs(dbRow.Height - Existing_dbRow.Height) > (decimal)0.005
+                    || Math.Abs(dbRow.Weight - Existing_dbRow.Weight) > (decimal)0.005
+                    || dbRow.ItemsPerPallet != Existing_dbRow.ItemsPerPallet
+                    || dbRow.ItemsPerLayer != Existing_dbRow.ItemsPerLayer
+                    || dbRow.ItemsPerCarton != Existing_dbRow.ItemsPerCarton
+                    || dbRow.ItemsPerInner != Existing_dbRow.ItemsPerInner
+                    || dbRow.StockTypeID != Existing_dbRow.StockTypeID;
+                    
             }
 
             private bool ReadFromAPI()
@@ -271,14 +308,15 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 tododbrow.CreatedDateTime = now;
                 tododbrow.CreatedMethod = "WBM_St_MToDo";
                 tododbrow.CreatedUserID = GS.selfUserID;
-                tododbrow.Created_UserPublicID = GS.selfUserPublicID;
                 tododbrow.Description = "New Stock " + (STOCK_DW.Value[0].PROD_DESC ?? "") + " for " + Owner;
+                if (tododbrow.Description.Length > 100)
+                    tododbrow.Description = "New Stock " + (STOCK_DW.Value[0].PROD_DESC.Substring(0, 75) ?? "") + " for " + Owner;
                 tododbrow.EventDateTime = now;
                 tododbrow.LastAmendedDateTime = now;
                 tododbrow.LastAmendedMethod = "WBM_St_MToDo";// all these rows have limited characters so truncate where you can
                 tododbrow.LastAmendedUserID = GS.selfUserID;
-                tododbrow.LastAmended_UserPublicID = GS.selfUserPublicID;
-                tododbrow.Note = "Please check Pallet Storage Type, Stock Rate Category and Category";
+                tododbrow.Note = "Please check Pallet Storage Type, Stock Rate Category and Category" 
+                    + (StockPackageTypeAndStockID.Item1 == 0 ? ". Also set Stock Type, is empty in paperless, Items per Carton and Inner may need to be set" : "");
                 tododbrow.OwnerID = CurrentOwnerID;
                 tododbrow.SiteID = CurrentSiteID;
                 tododbrow.SourceID = 0;
@@ -326,7 +364,6 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                             OwnerFS = FindOwnerFS();
                             previousOwnerFS = OwnerFS;
                         }
-
 
                         if (SiteFS == wbm_api.FieldState.NotFound || OwnerFS == wbm_api.FieldState.NotFound)
                         {

@@ -48,7 +48,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 
                     if (AuthResponse != null && AuthResponse.TokenExpiry.AddMinutes(-2) > DateTime.Now)
                     {
-                        string url = "https://localhost:7116/api/" + endpoint;
+                        string url = "https://127.0.0.1:7116/api/" + endpoint;
                         client.Headers.Add(HttpRequestHeader.ContentType, "application/json");
                         client.Headers[HttpRequestHeader.Authorization] = "Bearer " + AuthResponse.Token;
                         client.Encoding = Encoding.UTF8;
@@ -76,7 +76,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                     #region Authentication                
                     if (AuthResponse == null || AuthResponse.TokenExpiry.AddMinutes(-2) < DateTime.Now)
                     {
-                        string url = "https://localhost:7116/api/debugauthenticate";
+                        string url = "https://127.0.0.1:7116/api/debugauthenticate";
                         string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(new Authenticate
                         {
                             Username = "test_access",
@@ -101,7 +101,7 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
 
                     if (AuthResponse != null && AuthResponse.TokenExpiry.AddMinutes(-2) > DateTime.Now)
                     {
-                        string url = "https://localhost:7116" + endpoint;
+                        string url = "https://127.0.0.1:7116" + endpoint;
                         string jsonString = Newtonsoft.Json.JsonConvert.SerializeObject(newObject);
                         client.Headers.Add(HttpRequestHeader.ContentType, "application/json");
                         client.Headers[HttpRequestHeader.Authorization] = "Bearer " + AuthResponse.Token;
