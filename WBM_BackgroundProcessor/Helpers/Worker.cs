@@ -31,6 +31,7 @@ namespace WBM_BackgroundProcessor.Helpers
 
             WBM_BackgroundProcessor.Polling.stockOnHandFile.Poll poll_stockOnHandFile = new WBM_BackgroundProcessor.Polling.stockOnHandFile.Poll();
 
+            WBM_BackgroundProcessor.Polling.storageCharge.Poll poll_storageCharge = new WBM_BackgroundProcessor.Polling.storageCharge.Poll();
             WBM_BackgroundProcessor.Polling.PaperlessPolling.pwServicerCheck pwSCheck = new pwServicerCheck();
             while (!stoppingToken.IsCancellationRequested)
             {
@@ -70,8 +71,10 @@ namespace WBM_BackgroundProcessor.Helpers
                 //await poll_receipt.PollTriggerTable(receipt.Poll.ReceiptEnum.TriggerRows);
                 //await poll_receiptIntegrityCheck.PollTriggerTable();
                 //await poll_orderIntegrityCheck.PollTriggerTable();
-                // Off until the API has StorageLookupSearch and sql/StorageLookup.sql (WBM_Common) has been run
+                // Off until sql/StorageLookup.sql (WBM_Common) has been run and the storage rates are set up
                 //poll_stockOnHandFile.PollFolder();
+                // Off until the storage rates and the locations' storage types have been set up and a week has been checked
+                //poll_storageCharge.ChargeLastWeek();
 
                 //WBM_BackgroundProcessor.Polling.PaperlessPolling.pwServicerCheck pwSCheck = new pwServicerCheck();
                 await Task.Delay(5 * 60 * 1000, stoppingToken);

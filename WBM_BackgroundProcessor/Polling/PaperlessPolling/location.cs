@@ -160,7 +160,9 @@ namespace WBM_BackgroundProcessor.Polling.PaperlessPolling
                 CurrentLocAdd.dbRow_instance.CompanyID = CurrentCompanyID;
                 CurrentLocAdd.dbRow_instance.SiteID = CurrentSiteID;
                 CurrentLocAdd.dbRow_instance.PublicLocationID = positions_dw.Value[0].POSITION ?? "";
-                CurrentLocAdd.dbRow_instance.PalletStorageTypeID = 1; // placeholder
+                // The storage type sets the storage rate and is filled in by hand, so an existing location keeps the one it has
+                if (CurrentLocAdd.dbRow_instance.ID == 0)
+                    CurrentLocAdd.dbRow_instance.PalletStorageTypeID = 1; // placeholder, the ToDo asks for it to be checked
             }
 
             private bool DoTranslations()
